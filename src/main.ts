@@ -228,7 +228,7 @@ async function runStart(args: string[]): Promise<string> {
     ...result.tasks.map(
       (task) => `- ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`
     ),
-    "Use `mission status` to inspect progress and `mission resume <mission-id>` to advance one task.",
+    "Use `/mission:status` to inspect progress and `/mission:resume <mission-id>` to advance one task.",
   ].join("\n");
 }
 

@@ -6,7 +6,7 @@
 
 - `/mission:setup`：检查本地运行环境可用性，包含 Kimi CLI 与 Codex validator runner 配置状态。
 - `/mission:status [mission-id]`：查看任务优先（task-first）的任务进度视图。
-- `/mission:result [mission-id]`：查看 mission 最终结果摘要（若尚未完成会提示无结果）。
+- `/mission:result [mission-id]`：返回当前可用的最新结果摘要；若尚无 `result.summary` 则提示无结果。
 - `/mission:resume <mission-id>`：推进一个可执行任务；若下一步是 validate 且未配置 validator runner，会显式阻塞并提示配置，而不是直接判定失败。
 - `/mission:cancel <mission-id>`：取消运行中的 mission，并把未完成任务同步置为 `canceled`。
 
