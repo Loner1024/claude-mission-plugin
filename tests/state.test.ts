@@ -165,4 +165,32 @@ describe("runtime state store", () => {
     expect(found?.status).toBe("running");
     expect(missing).toBeNull();
   });
+
+  it("keeps all task writes under concurrent upsert calls", async () => {
+    const stateRoot = await mkdtemp(path.join(os.tmpdir(), "mission-store-"));
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-ws-"));
+    const store = await createRuntimeStateStore({ workspaceRoot, stateRoot });
+    const missionId = "mission-concurrent";
+    const total = 20;
+
+    await Promise.all(
+      Array.from({ length: total }, (_, index) =>
+        store.upsertTask(
+          makeTask({
+            missionId,
+            taskId: `task-${index}`,
+            createdAt: `2026-04-08T00:00:${String(index).padStart(2, "0")}.000Z`,
+            updatedAt: `2026-04-08T00:00:${String(index).padStart(2, "0")}.000Z`,
+          })
+        )
+      )
+    );
+
+    const tasks = await store.listTasks(missionId);
+    expect(tasks.length).toBe(total);
+    for (let index = 0; index < total; index += 1) {
+      const task = await store.readTask(missionId, `task-${index}`);
+      expect(task?.taskId).toBe(`task-${index}`);
+    }
+  });
 });

@@ -5,6 +5,7 @@ import type { MissionRecord, TaskRecord } from "../types/mission.js";
 
 const MISSIONS_FILE = "missions.json";
 const TASKS_FILE = "tasks.json";
+const bucketWriteQueues = new Map<string, Promise<void>>();
 
 type RuntimeStateStoreOptions = {
   workspaceRoot?: string;
@@ -48,9 +49,31 @@ async function readJsonArray<T>(filePath: string): Promise<T[]> {
 async function writeJsonArray<T>(filePath: string, payload: T[]): Promise<void> {
   const dir = path.dirname(filePath);
   await mkdir(dir, { recursive: true });
-  const tempPath = `${filePath}.tmp`;
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(16)
+    .slice(2)}.tmp`;
   await writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   await rename(tempPath, filePath);
+}
+
+async function withBucketWriteLock<T>(
+  bucketDir: string,
+  writer: () => Promise<T>
+): Promise<T> {
+  const tail = bucketWriteQueues.get(bucketDir) ?? Promise.resolve();
+  const run = tail.catch(() => undefined).then(writer);
+  const settled = run.then(
+    () => undefined,
+    () => undefined
+  );
+  bucketWriteQueues.set(bucketDir, settled);
+  try {
+    return await run;
+  } finally {
+    if (bucketWriteQueues.get(bucketDir) === settled) {
+      bucketWriteQueues.delete(bucketDir);
+    }
+  }
 }
 
 function upsertById<T extends Record<K, string>, K extends keyof T>(
@@ -92,19 +115,25 @@ export async function createRuntimeStateStore(
   }
 
   async function upsertMission(mission: MissionRecord): Promise<void> {
-    const missions = await readJsonArray<MissionRecord>(missionsFile);
-    const next = sortByUpdatedAtDesc(
-      upsertById(missions, "missionId", {
-        ...mission,
-        workspaceRoot,
-        workspaceHash,
-      })
-    );
-    await writeJsonArray(missionsFile, next);
+    await withBucketWriteLock(bucketDir, async () => {
+      const missions = await readJsonArray<MissionRecord>(missionsFile);
+      const next = sortByUpdatedAtDesc(
+        upsertById(missions, "missionId", {
+          ...mission,
+          workspaceRoot,
+          workspaceHash,
+        })
+      );
+      await writeJsonArray(missionsFile, next);
+    });
+  }
+
+  async function readAllTasks(): Promise<TaskRecord[]> {
+    return readJsonArray<TaskRecord>(tasksFile);
   }
 
   async function listTasks(missionId: string): Promise<TaskRecord[]> {
-    const tasks = await readJsonArray<TaskRecord>(tasksFile);
+    const tasks = await readAllTasks();
     return sortByCreatedAtAsc(tasks.filter((task) => task.missionId === missionId));
   }
 
@@ -117,23 +146,25 @@ export async function createRuntimeStateStore(
   }
 
   async function upsertTask(task: TaskRecord): Promise<void> {
-    const tasks = await readJsonArray<TaskRecord>(tasksFile);
-    const key = `${task.missionId}::${task.taskId}`;
-    const withKeys = tasks.map((record) => ({
-      key: `${record.missionId}::${record.taskId}`,
-      value: record,
-    }));
-    const index = withKeys.findIndex((entry) => entry.key === key);
-    if (index >= 0) {
-      withKeys[index] = { key, value: task };
-    } else {
-      withKeys.push({ key, value: task });
-    }
+    await withBucketWriteLock(bucketDir, async () => {
+      const tasks = await readAllTasks();
+      const key = `${task.missionId}::${task.taskId}`;
+      const withKeys = tasks.map((record) => ({
+        key: `${record.missionId}::${record.taskId}`,
+        value: record,
+      }));
+      const index = withKeys.findIndex((entry) => entry.key === key);
+      if (index >= 0) {
+        withKeys[index] = { key, value: task };
+      } else {
+        withKeys.push({ key, value: task });
+      }
 
-    await writeJsonArray(
-      tasksFile,
-      withKeys.map((entry) => entry.value)
-    );
+      await writeJsonArray(
+        tasksFile,
+        withKeys.map((entry) => entry.value)
+      );
+    });
   }
 
   await mkdir(bucketDir, { recursive: true });

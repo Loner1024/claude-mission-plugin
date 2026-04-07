@@ -2,6 +2,7 @@
 
 import { createRuntimeStateStore } from "./lib/state.js";
 import { renderMissionStatus } from "./lib/render.js";
+import type { TaskRecord } from "./types/mission.js";
 
 function parseStdinArgument(raw: string): string[] {
   return raw
@@ -90,6 +91,24 @@ async function runCancel(args: string[]): Promise<string> {
   }
 
   const now = new Date().toISOString();
+  const tasks = await store.listTasks(missionId);
+  const pendingStatuses = new Set<TaskRecord["status"]>([
+    "pending",
+    "running",
+    "blocked",
+  ]);
+  const unfinishedTasks = tasks.filter((task) => pendingStatuses.has(task.status));
+
+  await Promise.all(
+    unfinishedTasks.map((task) =>
+      store.upsertTask({
+        ...task,
+        status: "canceled",
+        updatedAt: now,
+      })
+    )
+  );
+
   await store.upsertMission({
     ...mission,
     status: "canceled",
