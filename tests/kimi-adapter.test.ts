@@ -50,10 +50,13 @@ describe("KimiCliWorkerAdapter", () => {
         binaryPath: fakeKimiBinary,
       });
 
-      const started = await adapter.startTask({ prompt: "inspect repository" });
+      const started = await adapter.startTask({
+        missionId: "mission-123",
+        workspaceRoot,
+        cwd: workspaceRoot,
+        prompt: "inspect repository",
+      });
       expect(started.status).toBe("completed");
-      expect(started.provider).toBe("kimi");
-      expect(started.output).toBe("answer for: inspect repository");
       expect(started.jobId.length).toBeGreaterThan(0);
 
       const adapterInAnotherProcessLikeContext = new KimiCliWorkerAdapter({
@@ -62,13 +65,20 @@ describe("KimiCliWorkerAdapter", () => {
         binaryPath: fakeKimiBinary,
       });
       const fetched = await adapterInAnotherProcessLikeContext.getTaskResult(started.jobId);
-      expect(fetched).not.toBeNull();
-      expect(fetched?.output).toBe("answer for: inspect repository");
-      expect(fetched?.status).toBe("completed");
+      expect(fetched.id).toBe(started.jobId);
+      expect(fetched.role).toBe("worker");
+      expect(fetched.provider).toBe("kimi");
+      expect(fetched.status).toBe("completed");
+      expect(fetched.input.prompt).toBe("inspect repository");
+      expect(fetched.input.cwd).toBe(workspaceRoot);
+      expect(fetched.input.workspaceRoot).toBe(workspaceRoot);
+      expect(fetched.output?.rawText).toBe("answer for: inspect repository");
 
       const capturedArgs = JSON.parse(await readFile(argsFile, "utf8")) as string[];
       expect(capturedArgs).toEqual(["--quiet", "--prompt", "inspect repository"]);
-      expect((fetched?.output ?? "").includes("To resume this session:")).toBe(false);
+      expect((fetched.output?.rawText ?? "").includes("To resume this session:")).toBe(
+        false
+      );
     } finally {
       delete process.env.FAKE_KIMI_ARGS_FILE;
       await rm(tempRoot, { recursive: true, force: true });

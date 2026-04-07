@@ -8,6 +8,7 @@ import type {
   StartWorkerTaskInput,
   WorkerAdapter,
   WorkerAvailability,
+  WorkerTaskStartResult,
 } from "./worker.js";
 
 const DEFAULT_RUNTIME_SUBDIR = path.join(".claude-plugin", "runtime");
@@ -112,37 +113,50 @@ export class KimiCliWorkerAdapter implements WorkerAdapter {
     this.options = options;
   }
 
-  async startTask(input: StartWorkerTaskInput): Promise<JobRecord> {
+  async startTask(input: StartWorkerTaskInput): Promise<WorkerTaskStartResult> {
     const prompt = input.prompt.trim();
     if (!prompt) {
       throw new Error("prompt is required");
     }
 
-    const runtime = await this.resolveRuntimePaths();
+    const runtime = await this.resolveRuntimePaths(input.workspaceRoot);
     const now = new Date().toISOString();
-    const jobId = generateJobId();
-    const baseRecord: JobRecord = {
-      jobId,
+    const id = generateJobId();
+    const queuedRecord: JobRecord = {
+      id,
+      role: "worker",
       provider: this.provider,
-      status: "running",
-      prompt,
-      workspaceRoot: runtime.workspaceRoot,
+      status: "queued",
+      input: {
+        prompt,
+        cwd: input.cwd,
+        workspaceRoot: input.workspaceRoot,
+      },
+      missionId: input.missionId,
       workspaceHash: runtime.workspaceHash,
       createdAt: now,
       updatedAt: now,
-      startedAt: now,
     };
+    await this.writeJobRecord(runtime, queuedRecord);
 
-    await this.writeJobRecord(runtime, baseRecord);
+    const runningAt = new Date().toISOString();
+    const runningRecord: JobRecord = {
+      ...queuedRecord,
+      status: "running",
+      updatedAt: runningAt,
+      startedAt: runningAt,
+    };
+    await this.writeJobRecord(runtime, runningRecord);
 
+    let finalStatus: string = "failed";
     try {
-      const outcome = await this.runKimiPrompt(prompt, input.cwd ?? runtime.workspaceRoot);
+      const outcome = await this.runKimiPrompt(prompt, input.cwd);
       const finishedAt = new Date().toISOString();
       const normalizedOutput = sanitizeKimiOutput(outcome.stdout);
       const nextRecord: JobRecord = {
-        ...baseRecord,
+        ...runningRecord,
         status: outcome.code === 0 ? "completed" : "failed",
-        output: normalizedOutput,
+        output: { rawText: normalizedOutput },
         error:
           outcome.code === 0
             ? undefined
@@ -152,24 +166,30 @@ export class KimiCliWorkerAdapter implements WorkerAdapter {
         finishedAt,
       };
       await this.writeJobRecord(runtime, nextRecord);
-      return nextRecord;
+      finalStatus = nextRecord.status;
     } catch (error) {
       const finishedAt = new Date().toISOString();
       const failedRecord: JobRecord = {
-        ...baseRecord,
+        ...runningRecord,
         status: "failed",
         error: toErrorMessage(error),
         updatedAt: finishedAt,
         finishedAt,
       };
       await this.writeJobRecord(runtime, failedRecord);
-      return failedRecord;
+      finalStatus = failedRecord.status;
     }
+
+    return { jobId: id, status: finalStatus };
   }
 
-  async getTaskResult(jobId: string): Promise<JobRecord | null> {
+  async getTaskResult(jobId: string): Promise<JobRecord> {
     const runtime = await this.resolveRuntimePaths();
-    return readJsonRecord<JobRecord>(this.jobFile(runtime, jobId));
+    const record = await readJsonRecord<JobRecord>(this.jobFile(runtime, jobId));
+    if (!record) {
+      throw new Error(`job ${jobId} not found`);
+    }
+    return record;
   }
 
   async inspectAvailability(): Promise<WorkerAvailability> {
@@ -207,8 +227,10 @@ export class KimiCliWorkerAdapter implements WorkerAdapter {
     return this.options.env ?? process.env;
   }
 
-  private async resolveRuntimePaths(): Promise<RuntimePaths> {
-    const workspaceRoot = this.options.workspaceRoot
+  private async resolveRuntimePaths(workspaceRootHint?: string): Promise<RuntimePaths> {
+    const workspaceRoot = workspaceRootHint
+      ? path.resolve(workspaceRootHint)
+      : this.options.workspaceRoot
       ? path.resolve(this.options.workspaceRoot)
       : await resolveWorkspaceRoot(process.cwd());
     const workspaceHash = await hashWorkspaceRoot(workspaceRoot);
@@ -228,7 +250,7 @@ export class KimiCliWorkerAdapter implements WorkerAdapter {
   }
 
   private async writeJobRecord(runtime: RuntimePaths, record: JobRecord): Promise<void> {
-    await writeJsonRecord(this.jobFile(runtime, record.jobId), record);
+    await writeJsonRecord(this.jobFile(runtime, record.id), record);
   }
 
   private async runKimiPrompt(prompt: string, cwd: string): Promise<ExecutionOutcome> {
@@ -240,4 +262,3 @@ export class KimiCliWorkerAdapter implements WorkerAdapter {
     return collectOutput(child);
   }
 }
-

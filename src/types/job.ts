@@ -1,21 +1,35 @@
 export type WorkerProvider = "kimi";
 
 export type JobStatus =
-  | "pending"
+  | "queued"
   | "running"
   | "completed"
   | "failed"
-  | "canceled";
+  | "cancelled"
+  | "interrupted";
+
+export type JobRole = "worker" | "validator";
+
+export interface JobInput {
+  prompt: string;
+  cwd: string;
+  workspaceRoot: string;
+}
+
+export interface JobOutput {
+  rawText?: string;
+}
 
 export interface JobRecord {
-  jobId: string;
+  id: string;
+  role: JobRole;
   provider: WorkerProvider;
   status: JobStatus;
-  prompt: string;
-  output?: string;
+  input: JobInput;
+  output?: JobOutput;
   error?: string;
+  missionId?: string;
   exitCode?: number | null;
-  workspaceRoot: string;
   workspaceHash: string;
   createdAt: string;
   updatedAt: string;

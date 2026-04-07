@@ -1,8 +1,10 @@
 import type { JobRecord, WorkerProvider } from "../types/job.js";
 
 export interface StartWorkerTaskInput {
+  missionId: string;
+  workspaceRoot: string;
+  cwd: string;
   prompt: string;
-  cwd?: string;
 }
 
 export interface WorkerAvailability {
@@ -10,9 +12,14 @@ export interface WorkerAvailability {
   message: string;
 }
 
+export interface WorkerTaskStartResult {
+  jobId: string;
+  status: string;
+}
+
 export interface WorkerAdapter {
   readonly provider: WorkerProvider;
-  startTask(input: StartWorkerTaskInput): Promise<JobRecord>;
-  getTaskResult(jobId: string): Promise<JobRecord | null>;
+  startTask(input: StartWorkerTaskInput): Promise<WorkerTaskStartResult>;
+  getTaskResult(jobId: string): Promise<JobRecord>;
   inspectAvailability(): Promise<WorkerAvailability>;
 }
