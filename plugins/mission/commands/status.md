@@ -1,11 +1,11 @@
 ---
 description: Show task-first mission status
-argument-hint: "[mission-id] [--verbose]"
+argument-hint: "[mission-id]"
 disable-model-invocation: true
 allowed-tools: Bash(bun:*)
 ---
 
-Run the mission companion in runtime mode and return stdout verbatim.
+Return task-first mission/task progress from runtime state. If mission-id is omitted, uses the latest mission in this workspace.
 
 ```bash
 bun "${CLAUDE_PLUGIN_ROOT}/dist/mission-companion.js" status --stdin <<'__MISSION_STATUS__'

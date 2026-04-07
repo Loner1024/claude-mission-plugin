@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "description": "Guardrail: active runnable task required before write operations.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e 'const fs=require(\"node:fs\"),path=require(\"node:path\");const raw=fs.readFileSync(0,\"utf8\");let p={};try{p=raw.trim()?JSON.parse(raw):{}}catch{}const n=p.tool_name||p.toolName||p.name||\"\";if(!/^(Write|Edit|MultiEdit)$/.test(n)){process.exit(0)}function rr(s){let c=path.resolve(s);for(;;){const d=path.join(c,\".claude-plugin\",\"runtime\");if(fs.existsSync(d)&&fs.statSync(d).isDirectory())return d;const x=path.dirname(c);if(x===c)return null;c=x}}function has(d){if(!d)return false;const active=new Set([\"pending\",\"running\"]);for(const b of fs.readdirSync(d,{withFileTypes:true})){if(!b.isDirectory())continue;const t=path.join(d,b.name,\"tasks\");if(!fs.existsSync(t))continue;for(const m of fs.readdirSync(t,{withFileTypes:true})){if(!m.isDirectory())continue;const md=path.join(t,m.name);for(const f of fs.readdirSync(md,{withFileTypes:true})){if(!f.isFile()||!f.name.endsWith(\".json\"))continue;try{const r=JSON.parse(fs.readFileSync(path.join(md,f.name),\"utf8\"));if(active.has(r.status))return true}catch{}}}}return false}if(has(rr(process.cwd()))){process.exit(0)}process.stderr.write(\"mission guardrail: active runnable task required before write or risky tools. run /mission:start first, then /mission:resume as needed.\\n\");process.exit(2)'"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "description": "Guardrail: active runnable task required before high-risk bash commands.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e 'const fs=require(\"node:fs\"),path=require(\"node:path\");const raw=fs.readFileSync(0,\"utf8\");let p={};try{p=raw.trim()?JSON.parse(raw):{}}catch{}const n=p.tool_name||p.toolName||p.name||\"\";const ti=p.tool_input||p.toolInput||p.input||{};const cmd=typeof ti.command===\"string\"?ti.command:(typeof p.command===\"string\"?p.command:\"\");if(n!==\"Bash\"){process.exit(0)}const risky=[/(^|\\s)rm\\s+-rf(\\s|$)/i,/(^|\\s)git\\s+reset\\s+--hard(\\s|$)/i,/(^|\\s)git\\s+clean\\s+-fd/i,/(^|\\s)dd\\s+if=/i,/(^|\\s)mkfs(\\.|\\s)/i,/(^|\\s)shutdown(\\s|$)/i,/(^|\\s)reboot(\\s|$)/i,/(^|\\s)killall(\\s|$)/i,/curl\\s+[^|\\n]+\\|\\s*(sh|bash)/i,/wget\\s+[^|\\n]+\\|\\s*(sh|bash)/i];if(!risky.some((re)=>re.test(cmd))){process.exit(0)}function rr(s){let c=path.resolve(s);for(;;){const d=path.join(c,\".claude-plugin\",\"runtime\");if(fs.existsSync(d)&&fs.statSync(d).isDirectory())return d;const x=path.dirname(c);if(x===c)return null;c=x}}function has(d){if(!d)return false;const active=new Set([\"pending\",\"running\"]);for(const b of fs.readdirSync(d,{withFileTypes:true})){if(!b.isDirectory())continue;const t=path.join(d,b.name,\"tasks\");if(!fs.existsSync(t))continue;for(const m of fs.readdirSync(t,{withFileTypes:true})){if(!m.isDirectory())continue;const md=path.join(t,m.name);for(const f of fs.readdirSync(md,{withFileTypes:true})){if(!f.isFile()||!f.name.endsWith(\".json\"))continue;try{const r=JSON.parse(fs.readFileSync(path.join(md,f.name),\"utf8\"));if(active.has(r.status))return true}catch{}}}}return false}if(has(rr(process.cwd()))){process.exit(0)}process.stderr.write(\"mission guardrail: active runnable task required before write or risky tools. run /mission:start first, then /mission:resume as needed.\\n\");process.exit(2)'"
+          }
+        ]
+      }
+    ]
+  }
+}

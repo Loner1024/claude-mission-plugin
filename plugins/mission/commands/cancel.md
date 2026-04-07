@@ -5,7 +5,7 @@ disable-model-invocation: true
 allowed-tools: Bash(bun:*)
 ---
 
-Run the mission companion in runtime mode and return stdout verbatim.
+Cancel the mission and reconcile unfinished tasks (`pending`/`running`/`blocked`) to `canceled`.
 
 ```bash
 bun "${CLAUDE_PLUGIN_ROOT}/dist/mission-companion.js" cancel --stdin <<'__MISSION_CANCEL__'
