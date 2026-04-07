@@ -7,8 +7,6 @@ import { CodexAppServerValidatorAdapter } from "./adapters/codex-validator.js";
 import type { TaskRecord } from "./types/mission.js";
 import {
   bootstrapMission,
-  getMissionExecutionState,
-  missionNeedsValidationSupport,
   resumeMission,
 } from "./orchestrator/runner.js";
 
@@ -155,16 +153,6 @@ async function runResume(args: string[]): Promise<string> {
   }
 
   const store = await createRuntimeStateStore();
-  const execution = await getMissionExecutionState(store, missionId);
-  if (missionNeedsValidationSupport(execution.nextTask)) {
-    return [
-      `Mission ${missionId} is waiting on validate task ${execution.nextTask!.taskId}.`,
-      "Runtime bootstrap does not auto-run validator steps without an injected validator session.",
-      "Current status:",
-      renderMissionStatus(execution),
-    ].join("\n");
-  }
-
   const worker = new KimiCliWorkerAdapter();
   const validator = new CodexAppServerValidatorAdapter();
   const result = await resumeMission({

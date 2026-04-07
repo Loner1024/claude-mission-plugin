@@ -1,7 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { execFile } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import type { ValidationJobRecord } from "../src/adapters/validator.js";
 import type { JobRecord } from "../src/types/job.js";
 import { createRuntimeStateStore } from "../src/lib/state.js";
@@ -9,6 +11,9 @@ import {
   bootstrapMission,
   resumeMission,
 } from "../src/orchestrator/runner.js";
+import { repoPath } from "./test-helpers.js";
+
+const execFileAsync = promisify(execFile);
 
 class FakeWorkerAdapter {
   readonly provider = "kimi" as const;
@@ -137,10 +142,68 @@ describe("mission flow integration", () => {
       (task) => task.taskType === "work" && task.status === "pending" && task !== workTask
     );
     const mission = await store.readMission(bootstrapped.mission.missionId);
+    const validateTaskAfterRun = tasksAfterValidate.find(
+      (task) => task.taskType === "validate" && task.taskId === secondStep.advancedTask?.taskId
+    );
 
     expect(secondStep.advancedTask?.taskType).toBe("validate");
+    expect(secondStep.advancedTask?.status).toBe("succeeded");
+    expect(validateTaskAfterRun?.status).toBe("succeeded");
     expect(repairTask).toBeDefined();
     expect(repairTask?.title?.includes("repair")).toBe(true);
     expect(mission?.status).toBe("running");
+  });
+
+  it("runs the real main.ts resume path for a pending validate task instead of leaving it pending", async () => {
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-resume-ws-"));
+    const store = await createRuntimeStateStore({ workspaceRoot });
+    const worker = new FakeWorkerAdapter("worker output");
+    const validator = new FakeValidatorAdapter({
+      verdict: "warning",
+      summary: "Need follow-up work",
+      findings: [
+        {
+          severity: "low",
+          title: "Polish required",
+          detail: "Add a repair task",
+        },
+      ],
+    });
+    const bootstrapped = await bootstrapMission({
+      prompt: "Exercise main resume validate path",
+      store,
+    });
+
+    await resumeMission({
+      missionId: bootstrapped.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+
+    const beforeMainResume = await store.listTasks(bootstrapped.mission.missionId);
+    const pendingValidateTask = beforeMainResume.find(
+      (task) => task.taskType === "validate" && task.status === "pending"
+    );
+
+    expect(pendingValidateTask).toBeDefined();
+
+    const command = await execFileAsync(
+      "bun",
+      [repoPath("src", "main.ts"), "resume", bootstrapped.mission.missionId],
+      {
+        cwd: workspaceRoot,
+      }
+    );
+
+    const afterMainResume = await store.listTasks(bootstrapped.mission.missionId);
+    const validateTask = afterMainResume.find(
+      (task) => task.taskType === "validate" && task.taskId === pendingValidateTask?.taskId
+    );
+
+    expect(command.stdout.includes("waiting on validate task")).toBe(false);
+    expect(command.stdout.includes("Advanced task:")).toBe(true);
+    expect(validateTask?.status).not.toBe("pending");
+    expect(validateTask?.status).toBe("failed");
   });
 });

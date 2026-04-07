@@ -387,9 +387,9 @@ async function runValidateTask(
     };
   }
 
-  const failedTask: TaskRecord = {
+  const completedTask: TaskRecord = {
     ...withTaskJobDetail(runningTask, job, finishedAt),
-    status: "failed",
+    status: "succeeded",
   };
   const createdTasks = queueFollowUpAfterValidation(mission.missionId, job.validationSummary, {
     now: finishedAt,
@@ -402,13 +402,13 @@ async function runValidateTask(
       summary: summarizeValidation(job.validationSummary),
     },
   };
-  await persistMissionAndTasks(input.store, runningMission, [failedTask, ...createdTasks]);
+  await persistMissionAndTasks(input.store, runningMission, [completedTask, ...createdTasks]);
   const latestTasks = await input.store.listTasks(mission.missionId);
 
   return {
     mission: runningMission,
     tasks: latestTasks,
-    advancedTask: failedTask,
+    advancedTask: completedTask,
     createdTasks,
     nextTask: nextExecutableTask(latestTasks),
   };
