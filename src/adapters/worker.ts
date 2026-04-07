@@ -1,4 +1,4 @@
-import type { JobRecord, WorkerProvider } from "../types/job.js";
+import type { JobRecord, JobStatus, WorkerProvider } from "../types/job.js";
 
 export interface StartWorkerTaskInput {
   missionId: string;
@@ -14,7 +14,7 @@ export interface WorkerAvailability {
 
 export interface WorkerTaskStartResult {
   jobId: string;
-  status: string;
+  status: JobStatus;
 }
 
 export interface WorkerAdapter {

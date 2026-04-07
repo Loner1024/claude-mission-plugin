@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { hashWorkspaceRoot, resolveWorkspaceRoot } from "../lib/workspace.js";
-import type { JobRecord } from "../types/job.js";
+import type { JobRecord, JobStatus } from "../types/job.js";
 import type {
   StartWorkerTaskInput,
   WorkerAdapter,
@@ -148,7 +148,7 @@ export class KimiCliWorkerAdapter implements WorkerAdapter {
     };
     await this.writeJobRecord(runtime, runningRecord);
 
-    let finalStatus: string = "failed";
+    let finalStatus: JobStatus = "failed";
     try {
       const outcome = await this.runKimiPrompt(prompt, input.cwd);
       const finishedAt = new Date().toISOString();

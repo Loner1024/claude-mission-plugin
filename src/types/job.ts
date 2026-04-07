@@ -1,4 +1,4 @@
-export type WorkerProvider = "kimi";
+export type WorkerProvider = "kimi" | "codex";
 
 export type JobStatus =
   | "queued"
