@@ -82,4 +82,48 @@ describe("runtime cancel command", () => {
     expect(taskBlocked?.status).toBe("canceled");
     expect(taskDone?.status).toBe("succeeded");
   });
+
+  it("does not rewrite a terminal mission to canceled", async () => {
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-cancel-terminal-ws-"));
+    const store = await createRuntimeStateStore({ workspaceRoot });
+    const missionId = "mission-cancel-terminal";
+
+    await store.upsertMission({
+      missionId,
+      workspaceHash: store.workspaceHash,
+      workspaceRoot: store.workspaceRoot,
+      status: "succeeded",
+      createdAt: "2026-04-08T00:10:00.000Z",
+      updatedAt: "2026-04-08T00:10:00.000Z",
+      result: {
+        summary: "done",
+      },
+    });
+
+    await store.upsertTask({
+      missionId,
+      taskId: "task-done",
+      taskType: "validate",
+      role: "codex",
+      status: "succeeded",
+      title: "done task",
+      createdAt: "2026-04-08T00:10:01.000Z",
+      updatedAt: "2026-04-08T00:10:01.000Z",
+    });
+
+    const command = await execFileAsync(
+      process.execPath,
+      ["run", repoPath("src", "main.ts"), "cancel", missionId],
+      {
+        cwd: workspaceRoot,
+      }
+    );
+
+    const mission = await store.readMission(missionId);
+    const task = await store.readTask(missionId, "task-done");
+
+    expect(command.stdout.includes("already succeeded")).toBe(true);
+    expect(mission?.status).toBe("succeeded");
+    expect(task?.status).toBe("succeeded");
+  });
 });

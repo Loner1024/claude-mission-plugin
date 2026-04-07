@@ -90,6 +90,16 @@ class FakeValidatorAdapter {
   }
 }
 
+class ThrowingValidatorAdapter {
+  async startValidation(): Promise<{ jobId: string; status: "completed" }> {
+    throw new Error("validator startup failed");
+  }
+
+  async getValidationResult(): Promise<ValidationJobRecord> {
+    throw new Error("unreachable");
+  }
+}
+
 describe("mission flow integration", () => {
   it("bootstraps mission and advances work then validate, creating repair task on failed validation", async () => {
     const stateRoot = await mkdtemp(path.join(os.tmpdir(), "mission-flow-state-"));
@@ -154,7 +164,7 @@ describe("mission flow integration", () => {
     expect(mission?.status).toBe("running");
   });
 
-  it("runs the real main.ts resume path for a pending validate task instead of leaving it pending", async () => {
+  it("keeps validate task pending and mission intact when real main.ts resume has no configured validator runner", async () => {
     const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-resume-ws-"));
     const store = await createRuntimeStateStore({ workspaceRoot });
     const worker = new FakeWorkerAdapter("worker output");
@@ -200,10 +210,112 @@ describe("mission flow integration", () => {
     const validateTask = afterMainResume.find(
       (task) => task.taskType === "validate" && task.taskId === pendingValidateTask?.taskId
     );
+    const mission = await store.readMission(bootstrapped.mission.missionId);
 
-    expect(command.stdout.includes("waiting on validate task")).toBe(false);
+    expect(command.stdout.includes("validator runner")).toBe(true);
+    expect(command.stdout.includes("Advanced task:")).toBe(false);
+    expect(validateTask?.status).toBe("pending");
+    expect(mission?.status).toBe("running");
+  });
+
+  it("runs the real main.ts resume path successfully when a validator runner fixture is configured", async () => {
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-success-ws-"));
+    const store = await createRuntimeStateStore({ workspaceRoot });
+    const worker = new FakeWorkerAdapter("worker output");
+    const validator = new FakeValidatorAdapter({
+      verdict: "warning",
+      summary: "Need follow-up work",
+      findings: [
+        {
+          severity: "low",
+          title: "Polish required",
+          detail: "Add a repair task",
+        },
+      ],
+    });
+    const bootstrapped = await bootstrapMission({
+      prompt: "Exercise main resume success path",
+      store,
+    });
+
+    await resumeMission({
+      missionId: bootstrapped.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+
+    const beforeMainResume = await store.listTasks(bootstrapped.mission.missionId);
+    const pendingValidateTask = beforeMainResume.find(
+      (task) => task.taskType === "validate" && task.status === "pending"
+    );
+
+    expect(pendingValidateTask).toBeDefined();
+
+    const command = await execFileAsync(
+      "bun",
+      [repoPath("src", "main.ts"), "resume", bootstrapped.mission.missionId],
+      {
+        cwd: workspaceRoot,
+        env: {
+          ...process.env,
+          MISSION_CODEX_VALIDATOR_RUNNER: repoPath(
+            "tests",
+            "fixtures",
+            "validator-runner-pass.ts"
+          ),
+        },
+      }
+    );
+
+    const afterMainResume = await store.listTasks(bootstrapped.mission.missionId);
+    const validateTask = afterMainResume.find(
+      (task) => task.taskType === "validate" && task.taskId === pendingValidateTask?.taskId
+    );
+    const mission = await store.readMission(bootstrapped.mission.missionId);
+
     expect(command.stdout.includes("Advanced task:")).toBe(true);
-    expect(validateTask?.status).not.toBe("pending");
+    expect(validateTask?.status).toBe("succeeded");
+    expect(mission?.status).toBe("succeeded");
+  });
+
+  it("fails the mission and validate task when validator startup throws instead of leaving the task running", async () => {
+    const stateRoot = await mkdtemp(path.join(os.tmpdir(), "mission-flow-throw-state-"));
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-flow-throw-ws-"));
+    const store = await createRuntimeStateStore({ workspaceRoot, stateRoot });
+    const worker = new FakeWorkerAdapter("worker output");
+    const validator = new ThrowingValidatorAdapter();
+    const bootstrapped = await bootstrapMission({
+      prompt: "Handle validator startup throw",
+      store,
+    });
+
+    await resumeMission({
+      missionId: bootstrapped.mission.missionId,
+      store,
+      worker,
+      validator: new FakeValidatorAdapter({
+        verdict: "warning",
+        summary: "Need follow-up work",
+        findings: [],
+      }),
+    });
+
+    const secondStep = await resumeMission({
+      missionId: bootstrapped.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+    const mission = await store.readMission(bootstrapped.mission.missionId);
+    const validateTask = (await store.listTasks(bootstrapped.mission.missionId)).find(
+      (task) => task.taskType === "validate" && task.taskId === secondStep.advancedTask?.taskId
+    );
+
+    expect(secondStep.advancedTask?.taskType).toBe("validate");
+    expect(secondStep.advancedTask?.status).toBe("failed");
     expect(validateTask?.status).toBe("failed");
+    expect(mission?.status).toBe("failed");
+    expect(validateTask?.detail?.includes("validator startup failed")).toBe(true);
   });
 });

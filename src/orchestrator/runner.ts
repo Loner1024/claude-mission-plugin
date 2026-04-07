@@ -69,6 +69,10 @@ function clock(now?: Clock): string {
   return (now ?? (() => new Date().toISOString()))();
 }
 
+function toErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function serializeTaskDetail(detail: Record<string, unknown>): string {
   return JSON.stringify(detail, null, 2);
 }
@@ -197,6 +201,20 @@ function withTaskJobDetail(task: TaskRecord, job: JobRecord | ValidationJobRecor
   };
 }
 
+function withTaskErrorDetail(task: TaskRecord, error: unknown, now: string): TaskRecord {
+  const previous = parseTaskDetail(task.detail);
+
+  return {
+    ...task,
+    updatedAt: now,
+    detail: serializeTaskDetail({
+      ...previous,
+      prompt: taskPrompt(task),
+      error: toErrorMessage(error),
+    }),
+  };
+}
+
 export async function bootstrapMission(
   input: BootstrapMissionInput
 ): Promise<BootstrapMissionResult> {
@@ -254,13 +272,38 @@ async function runWorkTask(
   };
   await input.store.upsertTask(runningTask);
 
-  const start = await input.worker.startTask({
-    missionId: mission.missionId,
-    workspaceRoot: input.store.workspaceRoot,
-    cwd: input.store.workspaceRoot,
-    prompt: taskPrompt(task),
-  });
-  const job = await input.worker.getTaskResult(start.jobId);
+  let job: JobRecord;
+  try {
+    const start = await input.worker.startTask({
+      missionId: mission.missionId,
+      workspaceRoot: input.store.workspaceRoot,
+      cwd: input.store.workspaceRoot,
+      prompt: taskPrompt(task),
+    });
+    job = await input.worker.getTaskResult(start.jobId);
+  } catch (error) {
+    const finishedAt = clock(input.now);
+    const failedTask: TaskRecord = {
+      ...withTaskErrorDetail(runningTask, error, finishedAt),
+      status: "failed",
+    };
+    await input.store.upsertTask(failedTask);
+    const failedMission = await completeMission(
+      input.store,
+      mission,
+      "failed",
+      `Work task ${task.taskId} failed: ${toErrorMessage(error)}`,
+      finishedAt
+    );
+    return {
+      mission: failedMission,
+      tasks: await input.store.listTasks(mission.missionId),
+      advancedTask: failedTask,
+      createdTasks: [],
+      nextTask: null,
+    };
+  }
+
   const finishedAt = clock(input.now);
 
   if (job.status !== "completed") {
@@ -334,13 +377,38 @@ async function runValidateTask(
   };
   await input.store.upsertTask(runningTask);
 
-  const start = await input.validator.startValidation({
-    missionId: mission.missionId,
-    workspaceRoot: input.store.workspaceRoot,
-    cwd: input.store.workspaceRoot,
-    prompt: taskPrompt(task),
-  });
-  const job = await input.validator.getValidationResult(start.jobId);
+  let job: ValidationJobRecord;
+  try {
+    const start = await input.validator.startValidation({
+      missionId: mission.missionId,
+      workspaceRoot: input.store.workspaceRoot,
+      cwd: input.store.workspaceRoot,
+      prompt: taskPrompt(task),
+    });
+    job = await input.validator.getValidationResult(start.jobId);
+  } catch (error) {
+    const finishedAt = clock(input.now);
+    const failedTask: TaskRecord = {
+      ...withTaskErrorDetail(runningTask, error, finishedAt),
+      status: "failed",
+    };
+    await input.store.upsertTask(failedTask);
+    const failedMission = await completeMission(
+      input.store,
+      mission,
+      "failed",
+      `Validation task ${task.taskId} failed: ${toErrorMessage(error)}`,
+      finishedAt
+    );
+    return {
+      mission: failedMission,
+      tasks: await input.store.listTasks(mission.missionId),
+      advancedTask: failedTask,
+      createdTasks: [],
+      nextTask: null,
+    };
+  }
+
   const finishedAt = clock(input.now);
 
   if (job.status !== "completed" || !job.validationSummary) {

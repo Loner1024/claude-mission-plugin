@@ -1,14 +1,20 @@
 #!/usr/bin/env node
 
+import { spawn } from "node:child_process";
 import { createRuntimeStateStore } from "./lib/state.js";
 import { renderMissionStatus } from "./lib/render.js";
 import { KimiCliWorkerAdapter } from "./adapters/kimi-worker.js";
 import { CodexAppServerValidatorAdapter } from "./adapters/codex-validator.js";
+import type { StartValidationInput } from "./adapters/validator.js";
 import type { TaskRecord } from "./types/mission.js";
 import {
   bootstrapMission,
+  getMissionExecutionState,
+  missionNeedsValidationSupport,
   resumeMission,
 } from "./orchestrator/runner.js";
+
+const VALIDATOR_RUNNER_ENV = "MISSION_CODEX_VALIDATOR_RUNNER";
 
 function parseStdinArgument(raw: string): string[] {
   return raw
@@ -49,14 +55,91 @@ async function renderSetup(): Promise<string> {
   const kimiLine = kimiAvailability.available
     ? `- kimi worker: available (local cli, ${kimiAvailability.message})`
     : `- kimi worker: unavailable (local cli, ${kimiAvailability.message})`;
+  const validatorRunner = configuredValidatorRunner();
+  const validatorLine = validatorRunner
+    ? `- codex validator: available (runner: ${validatorRunner})`
+    : `- codex validator: unavailable (set ${VALIDATOR_RUNNER_ENV} to a local runner script or binary)`;
 
   return [
     "Mission runtime setup",
     "Providers:",
     "- claude orchestrator: available (runtime-local)",
     kimiLine,
-    "- codex validator: pending adapter implementation",
+    validatorLine,
   ].join("\n");
+}
+
+function configuredValidatorRunner(): string | null {
+  const candidate = process.env[VALIDATOR_RUNNER_ENV]?.trim();
+  return candidate ? candidate : null;
+}
+
+function resolveValidatorRunnerCommand(): { command: string; args: string[] } | null {
+  const runner = configuredValidatorRunner();
+  if (!runner) {
+    return null;
+  }
+
+  if (/\.(?:[cm]?js|ts)$/i.test(runner)) {
+    return {
+      command: "bun",
+      args: [runner],
+    };
+  }
+
+  return {
+    command: runner,
+    args: [],
+  };
+}
+
+async function runConfiguredValidatorSession(
+  input: StartValidationInput
+): Promise<unknown> {
+  const command = resolveValidatorRunnerCommand();
+  if (!command) {
+    throw new Error(`validator runner is not configured: set ${VALIDATOR_RUNNER_ENV}`);
+  }
+
+  const child = spawn(command.command, command.args, {
+    cwd: input.cwd,
+    env: process.env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const stdoutChunks: Buffer[] = [];
+  const stderrChunks: Buffer[] = [];
+
+  child.stdout?.on("data", (chunk: Buffer) => {
+    stdoutChunks.push(Buffer.from(chunk));
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderrChunks.push(Buffer.from(chunk));
+  });
+
+  const exitResult = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    (resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (code, signal) => resolve({ code, signal }));
+      child.stdin?.end(`${JSON.stringify(input)}\n`);
+    }
+  );
+
+  const stdout = Buffer.concat(stdoutChunks).toString("utf8").trim();
+  const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
+  if (exitResult.code !== 0) {
+    throw new Error(
+      stderr ||
+        `validator runner exited with code ${exitResult.code}${
+          exitResult.signal ? ` (${exitResult.signal})` : ""
+        }`
+    );
+  }
+  if (!stdout) {
+    throw new Error("validator runner returned no output");
+  }
+
+  return JSON.parse(stdout);
 }
 
 async function runStatus(args: string[]): Promise<string> {
@@ -100,6 +183,9 @@ async function runCancel(args: string[]): Promise<string> {
   const mission = await store.readMission(missionId);
   if (!mission) {
     return `Mission ${missionId} not found; nothing canceled.`;
+  }
+  if (mission.status === "succeeded" || mission.status === "failed" || mission.status === "canceled") {
+    return `Mission ${missionId} already ${mission.status}; nothing canceled.`;
   }
 
   const now = new Date().toISOString();
@@ -153,8 +239,23 @@ async function runResume(args: string[]): Promise<string> {
   }
 
   const store = await createRuntimeStateStore();
+  const execution = await getMissionExecutionState(store, missionId);
+  const validatorRunner = configuredValidatorRunner();
+  if (missionNeedsValidationSupport(execution.nextTask) && !validatorRunner) {
+    return [
+      `Mission ${missionId} is blocked on validate task ${execution.nextTask!.taskId}.`,
+      `Set ${VALIDATOR_RUNNER_ENV} to a local validator runner script or binary to continue.`,
+      renderMissionStatus({
+        mission: execution.mission,
+        tasks: execution.tasks,
+      }),
+    ].join("\n");
+  }
+
   const worker = new KimiCliWorkerAdapter();
-  const validator = new CodexAppServerValidatorAdapter();
+  const validator = new CodexAppServerValidatorAdapter({
+    runSession: validatorRunner ? runConfiguredValidatorSession : undefined,
+  });
   const result = await resumeMission({
     missionId,
     store,
