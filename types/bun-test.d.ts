@@ -1,8 +1,12 @@
 type BunTestFn = () => void | Promise<void>;
 type Matcher<T> = {
+  not: Matcher<T>;
   toBe(expected: T): void;
   toEqual(expected: T): void;
   toBeGreaterThan(expected: number): void;
+  toBeDefined(): void;
+  toBeNull(): void;
+  toMatch(expected: RegExp | string): void;
   toBeTruthy(): void;
 };
 
