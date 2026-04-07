@@ -2,6 +2,7 @@
 
 import { createRuntimeStateStore } from "./lib/state.js";
 import { renderMissionStatus } from "./lib/render.js";
+import { KimiCliWorkerAdapter } from "./adapters/kimi-worker.js";
 import type { TaskRecord } from "./types/mission.js";
 
 function parseStdinArgument(raw: string): string[] {
@@ -37,12 +38,18 @@ async function parseArgs(argv: string[]): Promise<{ subcommand: string; args: st
   return { subcommand, args: [...before, ...stdinArgs, ...after] };
 }
 
-function renderSetup(): string {
+async function renderSetup(): Promise<string> {
+  const kimiAdapter = new KimiCliWorkerAdapter();
+  const kimiAvailability = await kimiAdapter.inspectAvailability();
+  const kimiLine = kimiAvailability.available
+    ? `- kimi worker: available (local cli, ${kimiAvailability.message})`
+    : `- kimi worker: unavailable (local cli, ${kimiAvailability.message})`;
+
   return [
     "Mission runtime setup",
     "Providers:",
     "- claude orchestrator: available (runtime-local)",
-    "- kimi worker: pending adapter implementation",
+    kimiLine,
     "- codex validator: pending adapter implementation",
   ].join("\n");
 }
@@ -124,7 +131,7 @@ export default async function main(
     const { subcommand, args } = await parseArgs(argv);
 
     if (subcommand === "setup") {
-      console.log(renderSetup());
+      console.log(await renderSetup());
       return;
     }
     if (subcommand === "status") {
