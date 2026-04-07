@@ -1,10 +1,15 @@
 import { describe, expect, it } from "bun:test";
+import { execFile } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { promisify } from "node:util";
 import { createRuntimeStateStore } from "../src/lib/state.js";
 import type { MissionRecord, TaskRecord } from "../src/types/mission.js";
+import { repoPath } from "./test-helpers.js";
+
+const execFileAsync = promisify(execFile);
 
 function hashWorkspace(workspaceRoot: string): string {
   return createHash("sha256").update(path.resolve(workspaceRoot)).digest("hex");
@@ -191,6 +196,36 @@ describe("runtime state store", () => {
     for (let index = 0; index < total; index += 1) {
       const task = await store.readTask(missionId, `task-${index}`);
       expect(task?.taskId).toBe(`task-${index}`);
+    }
+  });
+
+  it("keeps tasks from concurrent upserts across independent processes", async () => {
+    const stateRoot = await mkdtemp(path.join(os.tmpdir(), "mission-store-"));
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-ws-"));
+    const missionId = "mission-cross-process";
+    const total = 12;
+    const writerScript = repoPath("tests", "fixtures", "upsert-task.ts");
+
+    await Promise.all(
+      Array.from({ length: total }, (_, index) =>
+        execFileAsync("bun", [
+          writerScript,
+          workspaceRoot,
+          stateRoot,
+          missionId,
+          `task-proc-${index}`,
+          `2026-04-08T00:01:${String(index).padStart(2, "0")}.000Z`,
+        ])
+      )
+    );
+
+    const store = await createRuntimeStateStore({ workspaceRoot, stateRoot });
+    const tasks = await store.listTasks(missionId);
+    expect(tasks.length).toBe(total);
+
+    for (let index = 0; index < total; index += 1) {
+      const task = await store.readTask(missionId, `task-proc-${index}`);
+      expect(task?.taskId).toBe(`task-proc-${index}`);
     }
   });
 });
