@@ -19,6 +19,7 @@ export type RuntimeStateStore = {
   readMission: (missionId: string) => Promise<MissionRecord | null>;
   listMissions: () => Promise<MissionRecord[]>;
   upsertMission: (mission: MissionRecord) => Promise<void>;
+  readTask: (missionId: string, taskId: string) => Promise<TaskRecord | null>;
   listTasks: (missionId: string) => Promise<TaskRecord[]>;
   upsertTask: (task: TaskRecord) => Promise<void>;
 };
@@ -107,6 +108,14 @@ export async function createRuntimeStateStore(
     return sortByCreatedAtAsc(tasks.filter((task) => task.missionId === missionId));
   }
 
+  async function readTask(
+    missionId: string,
+    taskId: string
+  ): Promise<TaskRecord | null> {
+    const tasks = await listTasks(missionId);
+    return tasks.find((task) => task.taskId === taskId) ?? null;
+  }
+
   async function upsertTask(task: TaskRecord): Promise<void> {
     const tasks = await readJsonArray<TaskRecord>(tasksFile);
     const key = `${task.missionId}::${task.taskId}`;
@@ -137,6 +146,7 @@ export async function createRuntimeStateStore(
     readMission,
     listMissions,
     upsertMission,
+    readTask,
     listTasks,
     upsertTask,
   };

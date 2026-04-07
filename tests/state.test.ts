@@ -144,4 +144,25 @@ describe("runtime state store", () => {
     expect(tasks.length).toBe(1);
     expect(tasks[0].status).toBe("running");
   });
+
+  it("reads task by mission id and task id", async () => {
+    const stateRoot = await mkdtemp(path.join(os.tmpdir(), "mission-store-"));
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-ws-"));
+    const store = await createRuntimeStateStore({ workspaceRoot, stateRoot });
+
+    await store.upsertTask(
+      makeTask({
+        missionId: "mission-3",
+        taskId: "task-read",
+        status: "running",
+      })
+    );
+
+    const found = await store.readTask("mission-3", "task-read");
+    const missing = await store.readTask("mission-3", "task-missing");
+
+    expect(found?.taskId).toBe("task-read");
+    expect(found?.status).toBe("running");
+    expect(missing).toBeNull();
+  });
 });
