@@ -14,6 +14,7 @@ import type {
 
 const DEFAULT_RUNTIME_SUBDIR = path.join(".claude-plugin", "runtime");
 const JOBS_SUBDIR = path.join("validator-jobs", "codex");
+const JOB_HANDLE_PREFIX = "codex-validator-job";
 
 type RuntimePaths = {
   workspaceRoot: string;
@@ -33,8 +34,25 @@ function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function generateJobId(): string {
-  return `codex-validator-job-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+function generateJobId(workspaceHash: string): string {
+  return `${JOB_HANDLE_PREFIX}:${workspaceHash}:${Date.now().toString(36)}-${randomUUID().slice(
+    0,
+    8
+  )}`;
+}
+
+function parseJobHandle(
+  jobId: string
+): { workspaceHash: string; nonce: string } | null {
+  const parts = jobId.split(":");
+  if (parts.length !== 3 || parts[0] !== JOB_HANDLE_PREFIX) {
+    return null;
+  }
+  const [_, workspaceHash, nonce] = parts;
+  if (!workspaceHash || !nonce) {
+    return null;
+  }
+  return { workspaceHash, nonce };
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -89,44 +107,32 @@ function normalizeFinding(raw: unknown, index: number): ValidationFinding {
   return normalized;
 }
 
-function normalizeVerdict(raw: unknown): ValidationSummary["verdict"] {
+function parseVerdict(raw: unknown): ValidationSummary["verdict"] {
   if (raw === "pass" || raw === "fail" || raw === "warning") {
     return raw;
   }
-  return "pass";
-}
-
-function normalizeSummaryText(
-  verdict: ValidationSummary["verdict"],
-  raw: unknown
-): string {
-  if (typeof raw === "string" && raw.trim()) {
-    return raw.trim();
-  }
-  if (verdict === "fail") {
-    return "validation failed";
-  }
-  if (verdict === "warning") {
-    return "validation warning";
-  }
-  return "ok";
+  throw new Error("invalid validation verdict");
 }
 
 export function normalizeValidationSummary(raw: unknown): ValidationSummary {
-  const candidate = isObjectRecord(raw)
-    ? isObjectRecord(raw.validationSummary)
-      ? raw.validationSummary
-      : raw
-    : {};
-
-  const verdict = normalizeVerdict(candidate.verdict);
-  const findings = Array.isArray(candidate.findings)
-    ? candidate.findings.map((finding, index) => normalizeFinding(finding, index))
-    : [];
+  if (!isObjectRecord(raw)) {
+    throw new Error("invalid validation payload");
+  }
+  const candidate = isObjectRecord(raw.validationSummary) ? raw.validationSummary : raw;
+  const verdict = parseVerdict(candidate.verdict);
+  if (typeof candidate.summary !== "string" || !candidate.summary.trim()) {
+    throw new Error("invalid validation summary");
+  }
+  if (!Array.isArray(candidate.findings)) {
+    throw new Error("invalid validation findings");
+  }
+  const findings = candidate.findings.map((finding, index) =>
+    normalizeFinding(finding, index)
+  );
 
   return {
     verdict,
-    summary: normalizeSummaryText(verdict, candidate.summary),
+    summary: candidate.summary.trim(),
     findings,
   };
 }
@@ -168,7 +174,7 @@ export class CodexAppServerValidatorAdapter implements ValidatorAdapter {
 
     const runtime = await this.resolveRuntimePaths(input.workspaceRoot);
     const now = new Date().toISOString();
-    const id = generateJobId();
+    const id = generateJobId(runtime.workspaceHash);
 
     const queuedRecord: ValidationJobRecord = {
       id,
@@ -233,8 +239,14 @@ export class CodexAppServerValidatorAdapter implements ValidatorAdapter {
   }
 
   async getValidationResult(jobId: string): Promise<ValidationJobRecord> {
-    const runtime = await this.resolveRuntimePaths();
-    const record = await readJsonRecord<ValidationJobRecord>(this.jobFile(runtime, jobId));
+    const locator = parseJobHandle(jobId);
+    const record = locator
+      ? await readJsonRecord<ValidationJobRecord>(
+          this.jobFileByWorkspaceHash(await this.resolveStateRootDir(), locator.workspaceHash, jobId)
+        )
+      : await readJsonRecord<ValidationJobRecord>(
+          this.jobFile(await this.resolveRuntimePaths(), jobId)
+        );
     if (!record) {
       throw new Error(`job ${jobId} not found`);
     }
@@ -244,12 +256,22 @@ export class CodexAppServerValidatorAdapter implements ValidatorAdapter {
   private runSession(): RunSession {
     return (
       this.options.runSession ??
-      (async () => ({
-        verdict: "pass",
-        summary: "ok",
-        findings: [],
-      }))
+      (async () => {
+        throw new Error("Codex validator runner is not configured");
+      })
     );
+  }
+
+  private async resolveStateRootDir(workspaceRootHint?: string): Promise<string> {
+    if (this.options.stateRootDir) {
+      return path.resolve(this.options.stateRootDir);
+    }
+    const workspaceRoot = workspaceRootHint
+      ? path.resolve(workspaceRootHint)
+      : this.options.workspaceRoot
+      ? path.resolve(this.options.workspaceRoot)
+      : await resolveWorkspaceRoot(process.cwd());
+    return path.join(workspaceRoot, DEFAULT_RUNTIME_SUBDIR);
   }
 
   private async resolveRuntimePaths(workspaceRootHint?: string): Promise<RuntimePaths> {
@@ -259,9 +281,7 @@ export class CodexAppServerValidatorAdapter implements ValidatorAdapter {
       ? path.resolve(this.options.workspaceRoot)
       : await resolveWorkspaceRoot(process.cwd());
     const workspaceHash = await hashWorkspaceRoot(workspaceRoot);
-    const stateRootDir = this.options.stateRootDir
-      ? path.resolve(this.options.stateRootDir)
-      : path.join(workspaceRoot, DEFAULT_RUNTIME_SUBDIR);
+    const stateRootDir = await this.resolveStateRootDir(workspaceRoot);
 
     return {
       workspaceRoot,
@@ -272,6 +292,19 @@ export class CodexAppServerValidatorAdapter implements ValidatorAdapter {
 
   private jobFile(runtime: RuntimePaths, jobId: string): string {
     return path.join(runtime.jobsDir, `${encodeURIComponent(jobId)}.json`);
+  }
+
+  private jobFileByWorkspaceHash(
+    stateRootDir: string,
+    workspaceHash: string,
+    jobId: string
+  ): string {
+    return path.join(
+      stateRootDir,
+      workspaceHash,
+      JOBS_SUBDIR,
+      `${encodeURIComponent(jobId)}.json`
+    );
   }
 
   private async writeJobRecord(runtime: RuntimePaths, record: ValidationJobRecord): Promise<void> {
