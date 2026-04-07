@@ -1,0 +1,21 @@
+{
+  "name": "local-mission",
+  "owner": {
+    "name": "Local"
+  },
+  "metadata": {
+    "description": "Mission plugin for Claude Code orchestration",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "mission",
+      "description": "Run mission workflows with Kimi and Codex behind a single command surface.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Local"
+      },
+      "source": "./plugins/mission"
+    }
+  ]
+}

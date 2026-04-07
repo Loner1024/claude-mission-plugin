@@ -1,0 +1,8 @@
+{
+  "name": "mission",
+  "version": "0.1.0",
+  "description": "Mission orchestration plugin for Claude Code.",
+  "author": {
+    "name": "Local"
+  }
+}
