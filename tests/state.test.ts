@@ -1,0 +1,147 @@
+import { describe, expect, it } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { createRuntimeStateStore } from "../src/lib/state.js";
+import type { MissionRecord, TaskRecord } from "../src/types/mission.js";
+
+function hashWorkspace(workspaceRoot: string): string {
+  return createHash("sha256").update(path.resolve(workspaceRoot)).digest("hex");
+}
+
+function makeMission(partial: Partial<MissionRecord> = {}): MissionRecord {
+  return {
+    missionId: "mission-1",
+    workspaceHash: "workspace-hash",
+    workspaceRoot: "/tmp/ws",
+    status: "running",
+    createdAt: "2026-04-08T00:00:00.000Z",
+    updatedAt: "2026-04-08T00:00:00.000Z",
+    ...partial,
+  };
+}
+
+function makeTask(partial: Partial<TaskRecord> = {}): TaskRecord {
+  return {
+    missionId: "mission-1",
+    taskId: "task-1",
+    taskType: "work",
+    role: "kimi",
+    status: "pending",
+    title: "do work",
+    createdAt: "2026-04-08T00:00:00.000Z",
+    updatedAt: "2026-04-08T00:00:00.000Z",
+    ...partial,
+  };
+}
+
+describe("runtime state store", () => {
+  it("persists missions and tasks in separated files under workspace hash buckets", async () => {
+    const stateRoot = await mkdtemp(path.join(os.tmpdir(), "mission-store-"));
+    const workspaceA = await mkdtemp(path.join(os.tmpdir(), "mission-ws-a-"));
+    const workspaceB = await mkdtemp(path.join(os.tmpdir(), "mission-ws-b-"));
+
+    const storeA = await createRuntimeStateStore({
+      workspaceRoot: workspaceA,
+      stateRoot,
+    });
+    const storeB = await createRuntimeStateStore({
+      workspaceRoot: workspaceB,
+      stateRoot,
+    });
+
+    await storeA.upsertMission(
+      makeMission({
+        missionId: "shared-mission-id",
+        workspaceRoot: workspaceA,
+        workspaceHash: hashWorkspace(workspaceA),
+      })
+    );
+    await storeB.upsertMission(
+      makeMission({
+        missionId: "shared-mission-id",
+        workspaceRoot: workspaceB,
+        workspaceHash: hashWorkspace(workspaceB),
+      })
+    );
+
+    await storeA.upsertTask(
+      makeTask({
+        missionId: "shared-mission-id",
+        taskId: "task-a",
+      })
+    );
+    await storeB.upsertTask(
+      makeTask({
+        missionId: "shared-mission-id",
+        taskId: "task-b",
+      })
+    );
+
+    const missionsA = await storeA.listMissions();
+    const missionsB = await storeB.listMissions();
+    expect(missionsA.length).toBe(1);
+    expect(missionsB.length).toBe(1);
+    expect(missionsA[0].workspaceRoot).toBe(workspaceA);
+    expect(missionsB[0].workspaceRoot).toBe(workspaceB);
+
+    const tasksA = await storeA.listTasks("shared-mission-id");
+    const tasksB = await storeB.listTasks("shared-mission-id");
+    expect(tasksA.length).toBe(1);
+    expect(tasksB.length).toBe(1);
+    expect(tasksA[0].taskId).toBe("task-a");
+    expect(tasksB[0].taskId).toBe("task-b");
+  });
+
+  it("upserts by id and keeps latest task and mission payload", async () => {
+    const stateRoot = await mkdtemp(path.join(os.tmpdir(), "mission-store-"));
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-ws-"));
+
+    const store = await createRuntimeStateStore({ workspaceRoot, stateRoot });
+    const workspaceHash = hashWorkspace(workspaceRoot);
+
+    await store.upsertMission(
+      makeMission({
+        missionId: "mission-2",
+        workspaceRoot,
+        workspaceHash,
+        status: "pending",
+        updatedAt: "2026-04-08T00:00:00.000Z",
+      })
+    );
+    await store.upsertMission(
+      makeMission({
+        missionId: "mission-2",
+        workspaceRoot,
+        workspaceHash,
+        status: "running",
+        updatedAt: "2026-04-08T00:01:00.000Z",
+      })
+    );
+
+    await store.upsertTask(
+      makeTask({
+        missionId: "mission-2",
+        taskId: "task-2",
+        status: "pending",
+        updatedAt: "2026-04-08T00:00:00.000Z",
+      })
+    );
+    await store.upsertTask(
+      makeTask({
+        missionId: "mission-2",
+        taskId: "task-2",
+        status: "running",
+        updatedAt: "2026-04-08T00:01:00.000Z",
+      })
+    );
+
+    const mission = await store.readMission("mission-2");
+    expect(mission?.status).toBe("running");
+
+    const tasks = await store.listTasks("mission-2");
+    expect(tasks.length).toBe(1);
+    expect(tasks[0].status).toBe("running");
+  });
+});
