@@ -1,7 +1,7 @@
 import type { JobRecord, JobStatus } from "../types/job.js";
 
 export interface ValidationFinding {
-  severity: string;
+  severity: "critical" | "high" | "medium" | "low";
   title: string;
   detail: string;
   file?: string;

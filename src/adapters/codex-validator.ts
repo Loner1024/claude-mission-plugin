@@ -51,10 +51,20 @@ function normalizeLine(raw: unknown): number | undefined {
 
 function normalizeFinding(raw: unknown, index: number): ValidationFinding {
   const candidate = isObjectRecord(raw) ? raw : {};
-  const severity =
-    typeof candidate.severity === "string" && candidate.severity.trim()
-      ? candidate.severity.trim()
-      : "warning";
+  const severityRaw =
+    typeof candidate.severity === "string" ? candidate.severity.trim().toLowerCase() : "";
+  const severity: ValidationFinding["severity"] =
+    severityRaw === "critical"
+      ? "critical"
+      : severityRaw === "high" || severityRaw === "error"
+      ? "high"
+      : severityRaw === "medium" ||
+        severityRaw === "warning" ||
+        severityRaw === "warn"
+      ? "medium"
+      : severityRaw === "low"
+      ? "low"
+      : "low";
   const title =
     typeof candidate.title === "string" && candidate.title.trim()
       ? candidate.title.trim()

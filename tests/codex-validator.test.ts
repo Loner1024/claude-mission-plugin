@@ -59,7 +59,7 @@ describe("CodexAppServerValidatorAdapter", () => {
       expect(result.validationSummary?.summary).toBe("found issues");
       expect(result.validationSummary?.findings.length).toBe(1);
       expect(result.validationSummary?.findings[0]).toEqual({
-        severity: "error",
+        severity: "high",
         title: "Broken contract",
         detail: "status field mismatched",
         file: "src/main.ts",
