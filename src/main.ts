@@ -3,7 +3,14 @@
 import { createRuntimeStateStore } from "./lib/state.js";
 import { renderMissionStatus } from "./lib/render.js";
 import { KimiCliWorkerAdapter } from "./adapters/kimi-worker.js";
+import { CodexAppServerValidatorAdapter } from "./adapters/codex-validator.js";
 import type { TaskRecord } from "./types/mission.js";
+import {
+  bootstrapMission,
+  getMissionExecutionState,
+  missionNeedsValidationSupport,
+  resumeMission,
+} from "./orchestrator/runner.js";
 
 function parseStdinArgument(raw: string): string[] {
   return raw
@@ -124,6 +131,78 @@ async function runCancel(args: string[]): Promise<string> {
   return `Mission ${missionId} canceled.`;
 }
 
+async function runStart(args: string[]): Promise<string> {
+  const prompt = args.join(" ").trim();
+  const store = await createRuntimeStateStore();
+  const result = await bootstrapMission({
+    prompt,
+    store,
+  });
+
+  return [
+    `Mission bootstrapped: ${result.mission.missionId}`,
+    ...result.tasks.map(
+      (task) => `- ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`
+    ),
+    "Use `mission status` to inspect progress and `mission resume <mission-id>` to advance one task.",
+  ].join("\n");
+}
+
+async function runResume(args: string[]): Promise<string> {
+  const missionId = args[0];
+  if (!missionId) {
+    return "resume requires a mission id.";
+  }
+
+  const store = await createRuntimeStateStore();
+  const execution = await getMissionExecutionState(store, missionId);
+  if (missionNeedsValidationSupport(execution.nextTask)) {
+    return [
+      `Mission ${missionId} is waiting on validate task ${execution.nextTask!.taskId}.`,
+      "Runtime bootstrap does not auto-run validator steps without an injected validator session.",
+      "Current status:",
+      renderMissionStatus(execution),
+    ].join("\n");
+  }
+
+  const worker = new KimiCliWorkerAdapter();
+  const validator = new CodexAppServerValidatorAdapter();
+  const result = await resumeMission({
+    missionId,
+    store,
+    worker,
+    validator,
+  });
+
+  if (!result.advancedTask) {
+    return [
+      `Mission ${missionId} has no executable task to advance.`,
+      renderMissionStatus({
+        mission: result.mission,
+        tasks: result.tasks,
+      }),
+    ].join("\n");
+  }
+
+  const lines = [
+    `Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`,
+  ];
+  if (result.createdTasks.length > 0) {
+    lines.push(
+      ...result.createdTasks.map(
+        (task) => `Queued task: ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`
+      )
+    );
+  }
+  lines.push(
+    renderMissionStatus({
+      mission: result.mission,
+      tasks: result.tasks,
+    })
+  );
+  return lines.join("\n");
+}
+
 export default async function main(
   argv: string[] = process.argv.slice(2)
 ): Promise<void> {
@@ -146,8 +225,12 @@ export default async function main(
       console.log(await runCancel(args));
       return;
     }
-    if (subcommand === "start" || subcommand === "resume") {
-      console.log(`${subcommand} is scaffolded but not implemented in runtime.`);
+    if (subcommand === "start") {
+      console.log(await runStart(args));
+      return;
+    }
+    if (subcommand === "resume") {
+      console.log(await runResume(args));
       return;
     }
 

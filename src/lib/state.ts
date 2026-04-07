@@ -22,6 +22,7 @@ export type RuntimeStateStore = {
   readTask: (missionId: string, taskId: string) => Promise<TaskRecord | null>;
   listTasks: (missionId: string) => Promise<TaskRecord[]>;
   upsertTask: (task: TaskRecord) => Promise<void>;
+  upsertTasks: (tasks: TaskRecord[]) => Promise<void>;
 };
 
 function sortByUpdatedAtDesc<T extends { updatedAt: string }>(records: T[]): T[] {
@@ -143,6 +144,10 @@ export async function createRuntimeStateStore(
     await writeJsonRecord(taskRecordFile(bucketDir, task.missionId, task.taskId), task);
   }
 
+  async function upsertTasks(tasks: TaskRecord[]): Promise<void> {
+    await Promise.all(tasks.map((task) => upsertTask(task)));
+  }
+
   await mkdir(bucketDir, { recursive: true });
 
   return {
@@ -156,5 +161,6 @@ export async function createRuntimeStateStore(
     readTask,
     listTasks,
     upsertTask,
+    upsertTasks,
   };
 }
