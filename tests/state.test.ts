@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { execFile } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -227,5 +227,31 @@ describe("runtime state store", () => {
       const task = await store.readTask(missionId, `task-proc-${index}`);
       expect(task?.taskId).toBe(`task-proc-${index}`);
     }
+  });
+
+  it("persists provider selection in the workspace hash bucket", async () => {
+    const stateRoot = await mkdtemp(path.join(os.tmpdir(), "mission-store-"));
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-ws-"));
+    const store = await createRuntimeStateStore({ workspaceRoot, stateRoot });
+
+    expect(await store.readProviderSelection()).toBeNull();
+
+    await store.upsertProviderSelection({
+      worker: "kimi",
+      validator: "codex",
+    });
+
+    expect(await store.readProviderSelection()).toEqual({
+      worker: "kimi",
+      validator: "codex",
+    });
+
+    const persisted = JSON.parse(
+      await readFile(path.join(stateRoot, store.workspaceHash, "provider-selection.json"), "utf8")
+    );
+    expect(persisted).toEqual({
+      worker: "kimi",
+      validator: "codex",
+    });
   });
 });

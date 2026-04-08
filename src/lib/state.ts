@@ -1,10 +1,13 @@
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { normalizeMissionProviderSelection } from "./providers.js";
 import { hashWorkspaceRoot, resolveWorkspaceRoot } from "./workspace.js";
 import type { MissionRecord, TaskRecord } from "../types/mission.js";
+import type { MissionProviderSelection } from "../types/providers.js";
 
 const MISSIONS_DIR = "missions";
 const TASKS_DIR = "tasks";
+const PROVIDER_SELECTION_FILE = "provider-selection.json";
 
 type RuntimeStateStoreOptions = {
   workspaceRoot?: string;
@@ -23,6 +26,9 @@ export type RuntimeStateStore = {
   listTasks: (missionId: string) => Promise<TaskRecord[]>;
   upsertTask: (task: TaskRecord) => Promise<void>;
   upsertTasks: (tasks: TaskRecord[]) => Promise<void>;
+  readProviderSelection: () => Promise<MissionProviderSelection | null>;
+  getProviderSelection: () => Promise<MissionProviderSelection>;
+  upsertProviderSelection: (selection: MissionProviderSelection) => Promise<void>;
 };
 
 function sortByUpdatedAtDesc<T extends { updatedAt: string }>(records: T[]): T[] {
@@ -97,6 +103,10 @@ function taskRecordFile(
   return path.join(missionTasksDir(bucketDir, missionId), `${encodeId(taskId)}.json`);
 }
 
+function providerSelectionFile(bucketDir: string): string {
+  return path.join(bucketDir, PROVIDER_SELECTION_FILE);
+}
+
 export async function createRuntimeStateStore(
   options: RuntimeStateStoreOptions = {}
 ): Promise<RuntimeStateStore> {
@@ -148,6 +158,24 @@ export async function createRuntimeStateStore(
     await Promise.all(tasks.map((task) => upsertTask(task)));
   }
 
+  async function readProviderSelection(): Promise<MissionProviderSelection | null> {
+    const record = await readJsonRecord<MissionProviderSelection>(providerSelectionFile(bucketDir));
+    return record ? normalizeMissionProviderSelection(record) : null;
+  }
+
+  async function getProviderSelection(): Promise<MissionProviderSelection> {
+    return normalizeMissionProviderSelection(await readProviderSelection());
+  }
+
+  async function upsertProviderSelection(
+    selection: MissionProviderSelection
+  ): Promise<void> {
+    await writeJsonRecord(
+      providerSelectionFile(bucketDir),
+      normalizeMissionProviderSelection(selection)
+    );
+  }
+
   await mkdir(bucketDir, { recursive: true });
 
   return {
@@ -162,5 +190,8 @@ export async function createRuntimeStateStore(
     listTasks,
     upsertTask,
     upsertTasks,
+    readProviderSelection,
+    getProviderSelection,
+    upsertProviderSelection,
   };
 }

@@ -1,3 +1,5 @@
+import type { MissionProviderSelection } from "./providers.js";
+
 export type RuntimeRole = "claude" | "kimi" | "codex";
 
 export type MissionStatus =
@@ -28,6 +30,7 @@ export interface MissionRecord {
   missionId: string;
   workspaceHash: string;
   workspaceRoot: string;
+  providers?: MissionProviderSelection;
   status: MissionStatus;
   createdAt: string;
   updatedAt: string;

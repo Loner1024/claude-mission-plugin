@@ -14,7 +14,7 @@ function readFrontMatter(markdown: string): string {
 
 describe("mission command wrappers", () => {
   it("wires setup, status, result, and cancel through runtime-only wrappers", async () => {
-    for (const command of ["setup", "status", "result", "cancel"]) {
+    for (const command of ["setup", "status", "result", "cancel", "providers"]) {
       const content = await readPluginFile("commands", `${command}.md`);
       const frontMatter = readFrontMatter(content);
       expect(frontMatter).toMatch(/disable-model-invocation:\s*true/);

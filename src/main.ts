@@ -1,12 +1,20 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createRuntimeStateStore } from "./lib/state.js";
 import { renderMissionStatus } from "./lib/render.js";
-import { KimiCliWorkerAdapter } from "./adapters/kimi-worker.js";
-import { CodexAppServerValidatorAdapter } from "./adapters/codex-validator.js";
 import type { StartValidationInput } from "./adapters/validator.js";
 import type { TaskRecord } from "./types/mission.js";
+import {
+  createValidatorAdapter,
+  createWorkerAdapter,
+  listValidatorProviders,
+  listWorkerProviders,
+  parseMissionProviderSelectionArgs,
+} from "./lib/providers.js";
 import {
   bootstrapMission,
   getMissionExecutionState,
@@ -15,6 +23,20 @@ import {
 } from "./orchestrator/runner.js";
 
 const VALIDATOR_RUNNER_ENV = "MISSION_CODEX_VALIDATOR_RUNNER";
+const CODEX_BINARY_ENV = "CODEX_BINARY";
+
+type ExecutionOutcome = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+};
+
+type ValidatorSupportStatus = {
+  available: boolean;
+  mode: "configured" | "default";
+  message: string;
+};
 
 function parseStdinArgument(raw: string): string[] {
   return raw
@@ -50,15 +72,16 @@ async function parseArgs(argv: string[]): Promise<{ subcommand: string; args: st
 }
 
 async function renderSetup(): Promise<string> {
-  const kimiAdapter = new KimiCliWorkerAdapter();
-  const kimiAvailability = await kimiAdapter.inspectAvailability();
+  const store = await createRuntimeStateStore();
+  const kimiAvailability = await createWorkerAdapter("kimi").inspectAvailability();
   const kimiLine = kimiAvailability.available
     ? `- kimi worker: available (local cli, ${kimiAvailability.message})`
     : `- kimi worker: unavailable (local cli, ${kimiAvailability.message})`;
-  const validatorRunner = configuredValidatorRunner();
-  const validatorLine = validatorRunner
-    ? `- codex validator: available (runner: ${validatorRunner})`
-    : `- codex validator: unavailable (set ${VALIDATOR_RUNNER_ENV} to a local runner script or binary)`;
+  const validatorSupport = await inspectValidatorSupport();
+  const validatorLine = validatorSupport.available
+    ? `- codex validator: available (${validatorSupport.message})`
+    : `- codex validator: unavailable (${validatorSupport.message})`;
+  const providerSelection = await store.getProviderSelection();
 
   return [
     "Mission runtime setup",
@@ -66,6 +89,9 @@ async function renderSetup(): Promise<string> {
     "- claude orchestrator: available (runtime-local)",
     kimiLine,
     validatorLine,
+    "Selected defaults:",
+    `- worker: ${providerSelection.worker}`,
+    `- validator: ${providerSelection.validator}`,
   ].join("\n");
 }
 
@@ -74,7 +100,12 @@ function configuredValidatorRunner(): string | null {
   return candidate ? candidate : null;
 }
 
-function resolveValidatorRunnerCommand(): { command: string; args: string[] } | null {
+function configuredCodexBinary(): string {
+  const candidate = process.env[CODEX_BINARY_ENV]?.trim();
+  return candidate ? candidate : "codex";
+}
+
+function resolveConfiguredValidatorRunnerCommand(): { command: string; args: string[] } | null {
   const runner = configuredValidatorRunner();
   if (!runner) {
     return null;
@@ -93,20 +124,10 @@ function resolveValidatorRunnerCommand(): { command: string; args: string[] } | 
   };
 }
 
-async function runConfiguredValidatorSession(
-  input: StartValidationInput
-): Promise<unknown> {
-  const command = resolveValidatorRunnerCommand();
-  if (!command) {
-    throw new Error(`validator runner is not configured: set ${VALIDATOR_RUNNER_ENV}`);
-  }
-
-  const child = spawn(command.command, command.args, {
-    cwd: input.cwd,
-    env: process.env,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-
+async function collectChildOutput(
+  child: ReturnType<typeof spawn>,
+  stdinPayload?: string
+): Promise<ExecutionOutcome> {
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
 
@@ -121,25 +142,159 @@ async function runConfiguredValidatorSession(
     (resolve, reject) => {
       child.on("error", reject);
       child.on("close", (code, signal) => resolve({ code, signal }));
-      child.stdin?.end(`${JSON.stringify(input)}\n`);
+      if (stdinPayload === undefined) {
+        child.stdin?.end();
+        return;
+      }
+      child.stdin?.end(stdinPayload);
     }
   );
 
-  const stdout = Buffer.concat(stdoutChunks).toString("utf8").trim();
-  const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
-  if (exitResult.code !== 0) {
+  return {
+    code: exitResult.code,
+    signal: exitResult.signal,
+    stdout: Buffer.concat(stdoutChunks).toString("utf8").trim(),
+    stderr: Buffer.concat(stderrChunks).toString("utf8").trim(),
+  };
+}
+
+async function inspectDefaultCodexSupport(): Promise<ValidatorSupportStatus> {
+  try {
+    const child = spawn(configuredCodexBinary(), ["login", "status"], {
+      cwd: process.cwd(),
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const outcome = await collectChildOutput(child);
+    if (outcome.code === 0) {
+      return {
+        available: true,
+        mode: "default",
+        message: `default codex cli, ${outcome.stdout || "logged in"}`,
+      };
+    }
+    return {
+      available: false,
+      mode: "default",
+      message:
+        outcome.stderr ||
+        outcome.stdout ||
+        `run \`codex login status\` successfully or set ${VALIDATOR_RUNNER_ENV} to override`,
+    };
+  } catch (error) {
+    return {
+      available: false,
+      mode: "default",
+      message: `${configuredCodexBinary()} not available (${error instanceof Error ? error.message : String(error)}). Set ${VALIDATOR_RUNNER_ENV} to override.`,
+    };
+  }
+}
+
+async function inspectValidatorSupport(): Promise<ValidatorSupportStatus> {
+  const runner = configuredValidatorRunner();
+  if (runner) {
+    return {
+      available: true,
+      mode: "configured",
+      message: `runner: ${runner}`,
+    };
+  }
+  return inspectDefaultCodexSupport();
+}
+
+async function runConfiguredValidatorSession(input: StartValidationInput): Promise<unknown> {
+  const command = resolveConfiguredValidatorRunnerCommand();
+  if (!command) {
+    throw new Error(`validator runner is not configured: set ${VALIDATOR_RUNNER_ENV}`);
+  }
+
+  const child = spawn(command.command, command.args, {
+    cwd: input.cwd,
+    env: process.env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const outcome = await collectChildOutput(child, `${JSON.stringify(input)}\n`);
+  if (outcome.code !== 0) {
     throw new Error(
-      stderr ||
-        `validator runner exited with code ${exitResult.code}${
-          exitResult.signal ? ` (${exitResult.signal})` : ""
+      outcome.stderr ||
+        `validator runner exited with code ${outcome.code}${
+          outcome.signal ? ` (${outcome.signal})` : ""
         }`
     );
   }
-  if (!stdout) {
+  if (!outcome.stdout) {
     throw new Error("validator runner returned no output");
   }
 
-  return JSON.parse(stdout);
+  return JSON.parse(outcome.stdout);
+}
+
+function buildDefaultCodexValidatorPrompt(input: StartValidationInput): string {
+  return [
+    "You are the default Codex validator runner for the Claude mission plugin.",
+    "Review the current workspace and the validation request below.",
+    "Return exactly one JSON object and nothing else.",
+    'JSON shape: {"verdict":"pass|fail|warning","summary":"string","findings":[{"severity":"critical|high|medium|low","title":"string","detail":"string","file":"optional","line":123}]}',
+    "Rules:",
+    "- Use verdict `pass` only when no actionable issues remain.",
+    "- Use verdict `warning` for non-blocking follow-up issues.",
+    "- Use verdict `fail` for blocking problems that require repair work.",
+    "- Use an empty findings array only when verdict is `pass`.",
+    "",
+    "Validation request:",
+    input.prompt,
+  ].join("\n");
+}
+
+async function runDefaultCodexValidatorSession(input: StartValidationInput): Promise<unknown> {
+  const tempDir = await mkdtemp(path.join(tmpdir(), "mission-codex-validator-"));
+  const lastMessagePath = path.join(tempDir, "last-message.json");
+
+  try {
+    const child = spawn(
+      configuredCodexBinary(),
+      [
+        "exec",
+        "-C",
+        input.cwd,
+        "--skip-git-repo-check",
+        "-s",
+        "read-only",
+        "-o",
+        lastMessagePath,
+        buildDefaultCodexValidatorPrompt(input),
+      ],
+      {
+        cwd: input.cwd,
+        env: process.env,
+        stdio: ["ignore", "ignore", "pipe"],
+      }
+    );
+    const outcome = await collectChildOutput(child);
+    if (outcome.code !== 0) {
+      throw new Error(
+        outcome.stderr ||
+          `codex default validator exited with code ${outcome.code}${
+            outcome.signal ? ` (${outcome.signal})` : ""
+          }`
+      );
+    }
+
+    const lastMessage = (await readFile(lastMessagePath, "utf8")).trim();
+    if (!lastMessage) {
+      throw new Error("codex default validator returned no output");
+    }
+    return JSON.parse(lastMessage);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+async function runValidatorSession(input: StartValidationInput): Promise<unknown> {
+  if (configuredValidatorRunner()) {
+    return runConfiguredValidatorSession(input);
+  }
+  return runDefaultCodexValidatorSession(input);
 }
 
 async function runStatus(args: string[]): Promise<string> {
@@ -218,17 +373,43 @@ async function runCancel(args: string[]): Promise<string> {
 async function runStart(args: string[]): Promise<string> {
   const prompt = args.join(" ").trim();
   const store = await createRuntimeStateStore();
+  const providers = await store.getProviderSelection();
   const result = await bootstrapMission({
     prompt,
     store,
+    providers,
   });
 
   return [
     `Mission bootstrapped: ${result.mission.missionId}`,
+    `Providers: worker ${result.mission.providers?.worker} | validator ${result.mission.providers?.validator}`,
     ...result.tasks.map(
       (task) => `- ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`
     ),
     "Use `/mission:status` to inspect progress and `/mission:resume <mission-id>` to advance one task.",
+  ].join("\n");
+}
+
+async function runProviders(args: string[]): Promise<string> {
+  const store = await createRuntimeStateStore();
+  const selection = parseMissionProviderSelectionArgs(args);
+
+  if (selection) {
+    await store.upsertProviderSelection(selection);
+    return [
+      "Mission provider defaults updated.",
+      `- worker: ${selection.worker}`,
+      `- validator: ${selection.validator}`,
+    ].join("\n");
+  }
+
+  const current = await store.getProviderSelection();
+  return [
+    "Mission provider defaults",
+    `- worker: ${current.worker}`,
+    `- validator: ${current.validator}`,
+    `Available worker providers: ${listWorkerProviders()}`,
+    `Available validator providers: ${listValidatorProviders()}`,
   ].join("\n");
 }
 
@@ -240,11 +421,12 @@ async function runResume(args: string[]): Promise<string> {
 
   const store = await createRuntimeStateStore();
   const execution = await getMissionExecutionState(store, missionId);
-  const validatorRunner = configuredValidatorRunner();
-  if (missionNeedsValidationSupport(execution.nextTask) && !validatorRunner) {
+  const providers = execution.mission.providers ?? (await store.getProviderSelection());
+  const validatorSupport = await inspectValidatorSupport();
+  if (missionNeedsValidationSupport(execution.nextTask) && !validatorSupport.available) {
     return [
       `Mission ${missionId} is blocked on validate task ${execution.nextTask!.taskId}.`,
-      `Set ${VALIDATOR_RUNNER_ENV} to a local validator runner script or binary to continue.`,
+      `Codex validator is unavailable (${validatorSupport.message}). Install/login Codex CLI or set ${VALIDATOR_RUNNER_ENV} to a local runner script or binary to continue.`,
       renderMissionStatus({
         mission: execution.mission,
         tasks: execution.tasks,
@@ -252,9 +434,9 @@ async function runResume(args: string[]): Promise<string> {
     ].join("\n");
   }
 
-  const worker = new KimiCliWorkerAdapter();
-  const validator = new CodexAppServerValidatorAdapter({
-    runSession: validatorRunner ? runConfiguredValidatorSession : undefined,
+  const worker = createWorkerAdapter(providers.worker);
+  const validator = createValidatorAdapter(providers.validator, {
+    runCodexValidationSession: runValidatorSession,
   });
   const result = await resumeMission({
     missionId,
@@ -316,6 +498,10 @@ export default async function main(
     }
     if (subcommand === "start") {
       console.log(await runStart(args));
+      return;
+    }
+    if (subcommand === "providers") {
+      console.log(await runProviders(args));
       return;
     }
     if (subcommand === "resume") {

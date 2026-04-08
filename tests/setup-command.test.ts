@@ -4,7 +4,7 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { repoPath } from "./test-helpers.js";
+import { createFakeCodexBinary, repoPath } from "./test-helpers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -36,6 +36,7 @@ describe("mission setup command", () => {
       env: {
         ...process.env,
         KIMI_BINARY: path.join(workspaceRoot, "missing-kimi"),
+        CODEX_BINARY: path.join(workspaceRoot, "missing-codex"),
         MISSION_CODEX_VALIDATOR_RUNNER: "",
       },
     });
@@ -43,6 +44,9 @@ describe("mission setup command", () => {
     expect(command.stdout.includes("Mission runtime setup")).toBe(true);
     expect(command.stdout.includes("- kimi worker: unavailable")).toBe(true);
     expect(command.stdout.includes("- codex validator: unavailable")).toBe(true);
+    expect(command.stdout.includes("Selected defaults:")).toBe(true);
+    expect(command.stdout.includes("- worker: kimi")).toBe(true);
+    expect(command.stdout.includes("- validator: codex")).toBe(true);
     expect(command.stdout.includes("MISSION_CODEX_VALIDATOR_RUNNER")).toBe(true);
   });
 
@@ -68,5 +72,31 @@ describe("mission setup command", () => {
     expect(
       command.stdout.includes(`- codex validator: available (runner: ${fakeRunnerPath})`)
     ).toBe(true);
+    expect(command.stdout.includes("Selected defaults:")).toBe(true);
+  });
+
+  it("reports available local providers when kimi and default codex runner are available", async () => {
+    const workspaceRoot = await mkdtemp(path.join(tmpdir(), "mission-setup-default-runner-"));
+    await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");
+    const fakeKimiBinary = await createFakeKimiBinary(workspaceRoot);
+    const fakeCodexBinary = await createFakeCodexBinary(workspaceRoot);
+
+    const command = await execFileAsync("bun", [repoPath("src", "main.ts"), "setup"], {
+      cwd: workspaceRoot,
+      env: {
+        ...process.env,
+        KIMI_BINARY: fakeKimiBinary,
+        CODEX_BINARY: fakeCodexBinary,
+        MISSION_CODEX_VALIDATOR_RUNNER: "",
+      },
+    });
+
+    expect(
+      command.stdout.includes("- kimi worker: available (local cli, kimi version test-fixture)")
+    ).toBe(true);
+    expect(
+      command.stdout.includes("- codex validator: available (default codex cli, Logged in using an API key - fake)")
+    ).toBe(true);
+    expect(command.stdout.includes("Selected defaults:")).toBe(true);
   });
 });

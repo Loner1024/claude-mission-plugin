@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { ValidationSummary } from "../adapters/validator.js";
 import type { TaskRecord } from "../types/mission.js";
+import {
+  DEFAULT_MISSION_PROVIDER_SELECTION,
+  type MissionProviderSelection,
+} from "../types/providers.js";
 
 type TaskPlanOptions = {
   now?: string;
+  providers?: MissionProviderSelection;
 };
 
 export type TaskDetailPayload = {
@@ -100,13 +105,14 @@ export function buildInitialTasks(
   const now = options.now ?? new Date().toISOString();
   const validateAt = shiftIsoTimestamp(now, 1);
   const workTaskId = createTaskId("work");
+  const providers = options.providers ?? DEFAULT_MISSION_PROVIDER_SELECTION;
 
   return [
     {
       missionId,
       taskId: workTaskId,
       taskType: "work",
-      role: "kimi",
+      role: providers.worker,
       status: "pending",
       title: "Initial work",
       detail: serializeTaskDetail({
@@ -119,7 +125,7 @@ export function buildInitialTasks(
       missionId,
       taskId: createTaskId("validate"),
       taskType: "validate",
-      role: "codex",
+      role: providers.validator,
       status: "pending",
       title: "Validate latest work",
       detail: serializeTaskDetail({
@@ -139,13 +145,14 @@ export function queueFollowUpAfterValidation(
   options: TaskPlanOptions = {}
 ): TaskRecord[] {
   const now = options.now ?? new Date().toISOString();
+  const providers = options.providers ?? DEFAULT_MISSION_PROVIDER_SELECTION;
 
   return [
     {
       missionId,
       taskId: createTaskId("repair"),
       taskType: "work",
-      role: "kimi",
+      role: providers.worker,
       status: "pending",
       title: "repair validation findings",
       detail: serializeTaskDetail({

@@ -6,8 +6,10 @@ import type {
   ValidatorAdapter,
 } from "../adapters/validator.js";
 import type { RuntimeStateStore } from "../lib/state.js";
+import { normalizeMissionProviderSelection } from "../lib/providers.js";
 import type { JobRecord } from "../types/job.js";
 import type { MissionRecord, TaskRecord } from "../types/mission.js";
+import type { MissionProviderSelection } from "../types/providers.js";
 import {
   buildInitialTasks,
   parseTaskDetail,
@@ -19,6 +21,7 @@ type Clock = () => string;
 export type BootstrapMissionInput = {
   prompt: string;
   store: RuntimeStateStore;
+  providers?: MissionProviderSelection;
   now?: Clock;
 };
 
@@ -103,6 +106,7 @@ function createValidateTaskFromWork(
   missionId: string,
   sourceTask: TaskRecord,
   output: string | undefined,
+  providers: MissionProviderSelection,
   now: string
 ): TaskRecord {
   const detail = parseTaskDetail(sourceTask.detail);
@@ -120,7 +124,7 @@ function createValidateTaskFromWork(
     missionId,
     taskId: `validate-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
     taskType: "validate",
-    role: "codex",
+    role: providers.validator,
     status: "pending",
     title: "Validate repaired work",
     detail: serializeTaskDetail({
@@ -224,15 +228,17 @@ export async function bootstrapMission(
   }
 
   const now = clock(input.now);
+  const providers = normalizeMissionProviderSelection(input.providers);
   const mission: MissionRecord = {
     missionId: createMissionId(),
     workspaceHash: input.store.workspaceHash,
     workspaceRoot: input.store.workspaceRoot,
+    providers,
     status: "running",
     createdAt: now,
     updatedAt: now,
   };
-  const tasks = buildInitialTasks(mission.missionId, normalizedPrompt, { now });
+  const tasks = buildInitialTasks(mission.missionId, normalizedPrompt, { now, providers });
   await persistMissionAndTasks(input.store, mission, tasks);
 
   return {
@@ -332,6 +338,7 @@ async function runWorkTask(
     ...withTaskJobDetail(runningTask, job, finishedAt),
     status: "succeeded",
   };
+  const providers = normalizeMissionProviderSelection(mission.providers);
   const currentIndex = tasks.findIndex((candidate) => candidate.taskId === task.taskId);
   const existingNextValidate = tasks
     .slice(currentIndex + 1)
@@ -343,6 +350,7 @@ async function runWorkTask(
           mission.missionId,
           succeededTask,
           job.output?.rawText,
+          providers,
           finishedAt
         ),
       ];
@@ -461,6 +469,7 @@ async function runValidateTask(
   };
   const createdTasks = queueFollowUpAfterValidation(mission.missionId, job.validationSummary, {
     now: finishedAt,
+    providers: normalizeMissionProviderSelection(mission.providers),
   });
   const runningMission: MissionRecord = {
     ...mission,

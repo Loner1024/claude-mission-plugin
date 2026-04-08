@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { repoPath } from "./test-helpers.js";
+import { createFakeCodexBinary, repoPath } from "./test-helpers.js";
 
 type HookEntry = {
   matcher?: string;
@@ -57,7 +57,12 @@ async function seedMissionRuntimeState(options: {
   );
 }
 
-async function runHookCommand(input: string, command: string, cwd: string): Promise<{
+async function runHookCommand(
+  input: string,
+  command: string,
+  cwd: string,
+  env?: NodeJS.ProcessEnv
+): Promise<{
   code: number;
   stdout: string;
   stderr: string;
@@ -65,6 +70,7 @@ async function runHookCommand(input: string, command: string, cwd: string): Prom
   return await new Promise((resolve, reject) => {
     const child = spawn("bash", ["-lc", command], {
       cwd,
+      env: env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
     const stdoutChunks: Buffer[] = [];
@@ -129,9 +135,57 @@ describe("mission hook guardrails", () => {
     const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-empty-"));
     const input = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "README.md" } });
 
-    const result = await runHookCommand(input, command, cwd);
+    const result = await runHookCommand(input, command, cwd, {
+      ...process.env,
+      CODEX_BINARY: path.join(cwd, "missing-codex"),
+      MISSION_CODEX_VALIDATOR_RUNNER: "",
+    });
     expect(result.code).not.toBe(0);
     expect(result.stderr.includes("active runnable task required")).toBe(true);
+  });
+
+  it("allows write when validate is next and default codex runner is available", async () => {
+    const settings = await readHooks();
+    const command = firstCommand(findPreToolHook(settings, "Edit|Write|MultiEdit"));
+    const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-validate-allowed-"));
+    const fakeCodexBinary = await createFakeCodexBinary(cwd);
+    const now = new Date().toISOString();
+    await seedMissionRuntimeState({
+      cwd,
+      missionId: "mission-validate-3",
+      tasks: [
+        {
+          missionId: "mission-validate-3",
+          taskId: "task-work-1",
+          taskType: "work",
+          role: "kimi",
+          status: "succeeded",
+          title: "done work",
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          missionId: "mission-validate-3",
+          taskId: "task-validate-1",
+          taskType: "validate",
+          role: "codex",
+          status: "pending",
+          title: "validate work",
+          createdAt: new Date(Date.now() + 1).toISOString(),
+          updatedAt: new Date(Date.now() + 1).toISOString(),
+        },
+      ],
+    });
+    const input = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "README.md" } });
+
+    const result = await runHookCommand(input, command, cwd, {
+      ...process.env,
+      CODEX_BINARY: fakeCodexBinary,
+      MISSION_CODEX_VALIDATOR_RUNNER: "",
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.stderr.trim()).toBe("");
   });
 
   it("allows write tool when pending task exists in runtime state", async () => {
@@ -156,7 +210,11 @@ describe("mission hook guardrails", () => {
     });
     const input = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "README.md" } });
 
-    const result = await runHookCommand(input, command, cwd);
+    const result = await runHookCommand(input, command, cwd, {
+      ...process.env,
+      CODEX_BINARY: path.join(cwd, "missing-codex"),
+      MISSION_CODEX_VALIDATOR_RUNNER: "",
+    });
 
     expect(result.code).toBe(0);
     expect(result.stdout.trim()).toBe("");
@@ -196,7 +254,11 @@ describe("mission hook guardrails", () => {
     });
     const input = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "README.md" } });
 
-    const result = await runHookCommand(input, command, cwd);
+    const result = await runHookCommand(input, command, cwd, {
+      ...process.env,
+      CODEX_BINARY: path.join(cwd, "missing-codex"),
+      MISSION_CODEX_VALIDATOR_RUNNER: "",
+    });
     expect(result.code).not.toBe(0);
     expect(result.stderr.includes("active runnable task required")).toBe(true);
   });
@@ -237,7 +299,11 @@ describe("mission hook guardrails", () => {
       tool_input: { command: "rm -rf ./tmp-output" },
     });
 
-    const result = await runHookCommand(input, command, cwd);
+    const result = await runHookCommand(input, command, cwd, {
+      ...process.env,
+      CODEX_BINARY: path.join(cwd, "missing-codex"),
+      MISSION_CODEX_VALIDATOR_RUNNER: "",
+    });
     expect(result.code).not.toBe(0);
     expect(result.stderr.includes("active runnable task required")).toBe(true);
   });

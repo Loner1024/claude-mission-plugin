@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { execFile } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -11,7 +11,7 @@ import {
   bootstrapMission,
   resumeMission,
 } from "../src/orchestrator/runner.js";
-import { repoPath } from "./test-helpers.js";
+import { createFakeCodexBinary, repoPath } from "./test-helpers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -164,8 +164,9 @@ describe("mission flow integration", () => {
     expect(mission?.status).toBe("running");
   });
 
-  it("keeps validate task pending and mission intact when real main.ts resume has no configured validator runner", async () => {
+  it("keeps validate task pending and mission intact when no default codex runner is available", async () => {
     const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-resume-ws-"));
+    await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");
     const store = await createRuntimeStateStore({ workspaceRoot });
     const worker = new FakeWorkerAdapter("worker output");
     const validator = new FakeValidatorAdapter({
@@ -203,6 +204,11 @@ describe("mission flow integration", () => {
       [repoPath("src", "main.ts"), "resume", bootstrapped.mission.missionId],
       {
         cwd: workspaceRoot,
+        env: {
+          ...process.env,
+          CODEX_BINARY: path.join(workspaceRoot, "missing-codex"),
+          MISSION_CODEX_VALIDATOR_RUNNER: "",
+        },
       }
     );
 
@@ -212,14 +218,16 @@ describe("mission flow integration", () => {
     );
     const mission = await store.readMission(bootstrapped.mission.missionId);
 
-    expect(command.stdout.includes("validator runner")).toBe(true);
+    expect(command.stdout.includes("Codex validator is unavailable")).toBe(true);
     expect(command.stdout.includes("Advanced task:")).toBe(false);
     expect(validateTask?.status).toBe("pending");
     expect(mission?.status).toBe("running");
   });
 
-  it("runs the real main.ts resume path successfully when a validator runner fixture is configured", async () => {
+  it("runs the real main.ts resume path successfully when the default codex runner is available", async () => {
     const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-success-ws-"));
+    await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");
+    const fakeCodexBinary = await createFakeCodexBinary(workspaceRoot);
     const store = await createRuntimeStateStore({ workspaceRoot });
     const worker = new FakeWorkerAdapter("worker output");
     const validator = new FakeValidatorAdapter({
@@ -259,11 +267,8 @@ describe("mission flow integration", () => {
         cwd: workspaceRoot,
         env: {
           ...process.env,
-          MISSION_CODEX_VALIDATOR_RUNNER: repoPath(
-            "tests",
-            "fixtures",
-            "validator-runner-pass.ts"
-          ),
+          CODEX_BINARY: fakeCodexBinary,
+          MISSION_CODEX_VALIDATOR_RUNNER: "",
         },
       }
     );
@@ -277,6 +282,36 @@ describe("mission flow integration", () => {
     expect(command.stdout.includes("Advanced task:")).toBe(true);
     expect(validateTask?.status).toBe("succeeded");
     expect(mission?.status).toBe("succeeded");
+  });
+
+  it("binds mission provider defaults on the real main.ts start path", async () => {
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-start-providers-"));
+    await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");
+    const store = await createRuntimeStateStore({ workspaceRoot });
+
+    await store.upsertProviderSelection({
+      worker: "kimi",
+      validator: "codex",
+    });
+
+    const command = await execFileAsync(
+      "bun",
+      [repoPath("src", "main.ts"), "start", "Bind provider defaults"],
+      {
+        cwd: workspaceRoot,
+      }
+    );
+
+    const mission = (await store.listMissions())[0];
+    expect(command.stdout.includes("Mission bootstrapped:")).toBe(true);
+    expect(mission?.providers).toEqual({
+      worker: "kimi",
+      validator: "codex",
+    });
+    expect((await store.listTasks(mission!.missionId)).map((task) => task.role)).toEqual([
+      "kimi",
+      "codex",
+    ]);
   });
 
   it("fails the mission and validate task when validator startup throws instead of leaving the task running", async () => {
