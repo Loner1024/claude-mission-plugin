@@ -38,6 +38,30 @@ type ValidatorSupportStatus = {
   message: string;
 };
 
+const TERMINAL_MISSION_STATUSES = new Set(["succeeded", "failed", "canceled"]);
+
+function renderUsage(): string {
+  return [
+    "Mission runtime companion",
+    "",
+    "Usage:",
+    "  mission-companion <subcommand> [args] [--stdin]",
+    "",
+    "Subcommands:",
+    "  setup",
+    "  status [mission-id]",
+    "  result [mission-id]",
+    "  cancel <mission-id>",
+    "  start <mission-prompt>",
+    "  providers [--worker <provider>] [--validator <provider>]",
+    "  resume [mission-id]",
+    "",
+    "Notes:",
+    "  - `start` bootstraps a mission then auto-advances work/validate tasks.",
+    "  - `resume` advances one runnable task; if mission id is omitted it targets the latest active mission.",
+  ].join("\n");
+}
+
 function parseStdinArgument(raw: string): string[] {
   return raw
     .split(/\s+/)
@@ -56,7 +80,11 @@ async function readStdin(): Promise<string> {
 async function parseArgs(argv: string[]): Promise<{ subcommand: string; args: string[] }> {
   const [subcommand, ...rest] = argv;
   if (!subcommand) {
-    throw new Error("mission runtime bootstrap requires a subcommand");
+    throw new Error(`mission runtime bootstrap requires a subcommand\n${renderUsage()}`);
+  }
+
+  if (subcommand === "help" || subcommand === "--help" || subcommand === "-h") {
+    return { subcommand: "help", args: [] };
   }
 
   const stdinFlagIndex = rest.indexOf("--stdin");
@@ -372,6 +400,9 @@ async function runCancel(args: string[]): Promise<string> {
 
 async function runStart(args: string[]): Promise<string> {
   const prompt = args.join(" ").trim();
+  if (!prompt) {
+    return "start requires a mission prompt.";
+  }
   const store = await createRuntimeStateStore();
   const providers = await store.getProviderSelection();
   const result = await bootstrapMission({
@@ -416,12 +447,15 @@ async function runProviders(args: string[]): Promise<string> {
 }
 
 async function runResume(args: string[]): Promise<string> {
-  const missionId = args[0];
-  if (!missionId) {
-    return "resume requires a mission id.";
-  }
-
   const store = await createRuntimeStateStore();
+  const requestedMissionId = args[0]?.trim() ?? "";
+  const missionId =
+    requestedMissionId.length > 0
+      ? requestedMissionId
+      : await resolveLatestActiveMissionId(store);
+  if (!missionId) {
+    return "resume requires a mission id or an active mission in this workspace.";
+  }
   const execution = await getMissionExecutionState(store, missionId);
   const providers = execution.mission.providers ?? (await store.getProviderSelection());
   const validatorSupport = await inspectValidatorSupport();
@@ -476,6 +510,14 @@ async function runResume(args: string[]): Promise<string> {
     })
   );
   return lines.join("\n");
+}
+
+async function resolveLatestActiveMissionId(
+  store: Awaited<ReturnType<typeof createRuntimeStateStore>>
+): Promise<string | null> {
+  const missions = await store.listMissions();
+  const active = missions.find((mission) => !TERMINAL_MISSION_STATUSES.has(mission.status));
+  return active?.missionId ?? null;
 }
 
 function appendAdvanceLines(
@@ -575,6 +617,11 @@ export default async function main(
 ): Promise<void> {
   try {
     const { subcommand, args } = await parseArgs(argv);
+
+    if (subcommand === "help") {
+      console.log(renderUsage());
+      return;
+    }
 
     if (subcommand === "setup") {
       console.log(await renderSetup());

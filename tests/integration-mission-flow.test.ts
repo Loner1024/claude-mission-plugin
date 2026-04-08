@@ -284,6 +284,82 @@ describe("mission flow integration", () => {
     expect(mission?.status).toBe("succeeded");
   });
 
+  it("resumes the latest active mission when mission id is omitted", async () => {
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-resume-default-"));
+    await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");
+    const fakeCodexBinary = await createFakeCodexBinary(workspaceRoot);
+    const store = await createRuntimeStateStore({ workspaceRoot });
+    const worker = new FakeWorkerAdapter("worker output");
+    const validator = new FakeValidatorAdapter({
+      verdict: "pass",
+      summary: "Looks good",
+      findings: [],
+    });
+
+    const firstMission = await bootstrapMission({
+      prompt: "First mission",
+      store,
+    });
+    await resumeMission({
+      missionId: firstMission.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+
+    const secondMission = await bootstrapMission({
+      prompt: "Second mission",
+      store,
+    });
+    await resumeMission({
+      missionId: secondMission.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+
+    const command = await execFileAsync(
+      "bun",
+      [repoPath("src", "main.ts"), "resume"],
+      {
+        cwd: workspaceRoot,
+        env: {
+          ...process.env,
+          CODEX_BINARY: fakeCodexBinary,
+          MISSION_CODEX_VALIDATOR_RUNNER: "",
+        },
+      }
+    );
+
+    const firstTasks = await store.listTasks(firstMission.mission.missionId);
+    const secondTasks = await store.listTasks(secondMission.mission.missionId);
+    const firstPendingValidate = firstTasks.find(
+      (task) => task.taskType === "validate" && task.status === "pending"
+    );
+    const secondSucceededValidate = secondTasks.find(
+      (task) => task.taskType === "validate" && task.status === "succeeded"
+    );
+
+    expect(command.stdout.includes(`Mission: ${secondMission.mission.missionId}`)).toBe(true);
+    expect(firstPendingValidate).toBeDefined();
+    expect(secondSucceededValidate).toBeDefined();
+  });
+
+  it("prints runtime usage for --help", async () => {
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-help-ws-"));
+    await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");
+
+    const command = await execFileAsync(
+      "bun",
+      [repoPath("src", "main.ts"), "--help"],
+      { cwd: workspaceRoot }
+    );
+
+    expect(command.stdout.includes("Mission runtime companion")).toBe(true);
+    expect(command.stdout.includes("Subcommands:")).toBe(true);
+    expect(command.stdout.includes("resume [mission-id]")).toBe(true);
+  });
+
   it("binds mission provider defaults on the real main.ts start path", async () => {
     const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-start-providers-"));
     await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");

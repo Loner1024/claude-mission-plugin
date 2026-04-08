@@ -23,25 +23,24 @@ describe("mission command wrappers", () => {
     }
   });
 
-  it("keeps start and resume as model-driven orchestrator entrypoints", async () => {
+  it("wires start and resume through runtime-only wrappers", async () => {
     for (const command of ["start", "resume"]) {
       const content = await readPluginFile("commands", `${command}.md`);
       const frontMatter = readFrontMatter(content);
-      expect(frontMatter).not.toMatch(/disable-model-invocation:\s*true/);
+      expect(frontMatter).toMatch(/disable-model-invocation:\s*true/);
       expect(content).toMatch(/mission-companion\.js/);
       expect(content).toMatch(new RegExp(`${command} --stdin <<'`));
     }
   });
 
-  it("tells the orchestrator to stay runtime-driven instead of editing directly", async () => {
+  it("documents start/resume as runtime-only wrappers", async () => {
     const start = await readPluginFile("commands", "start.md");
     const resume = await readPluginFile("commands", "resume.md");
 
-    expect(start.includes("Do not edit files directly")).toBe(true);
-    expect(start.includes("Never use Claude Agent/Task subagents")).toBe(true);
-    expect(start.includes("continue advancing runtime tasks automatically")).toBe(true);
-    expect(resume.includes("Do not edit files directly")).toBe(true);
-    expect(resume.includes("Never use Claude Agent/Task subagents")).toBe(true);
+    expect(start.includes("Runtime-only wrapper")).toBe(true);
+    expect(start.includes("auto-advance the work/validate loop")).toBe(true);
+    expect(resume.includes("Runtime-only wrapper")).toBe(true);
+    expect(resume.includes("latest active mission")).toBe(true);
   });
 
   it("defines the mission orchestrator agent", async () => {
