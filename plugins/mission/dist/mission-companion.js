@@ -696,22 +696,59 @@ function serializeTaskDetail(detail) {
 function shiftIsoTimestamp(timestamp, offsetMs) {
   return new Date(new Date(timestamp).getTime() + offsetMs).toISOString();
 }
-function createWorkPrompt(prompt) {
+function normalizeWhitespace(value) {
+  return value.replace(/\s+/g, " ").trim();
+}
+function sanitizeMilestoneTitle(value) {
+  return normalizeWhitespace(value).replace(/[。；;]+$/u, "").trim();
+}
+function extractMissionGoal(prompt) {
+  const firstMilestoneIndex = prompt.search(/\b1[.)、]\s+/u);
+  if (firstMilestoneIndex < 0) {
+    return prompt;
+  }
+  const prefix = prompt.slice(0, firstMilestoneIndex).replace(/(?:任务列表|task list|tasks|milestones|steps)\s*[:：]\s*$/iu, "").trim();
+  return prefix || prompt;
+}
+function extractNumberedMilestones(prompt) {
+  const matches = [
+    ...prompt.matchAll(/\b\d+[.)、]\s+([\s\S]*?)(?=(?:\s+\d+[.)、]\s+)|$)/gu)
+  ];
+  return matches.map((match) => sanitizeMilestoneTitle(match[1] ?? "")).filter((title) => title.length > 0);
+}
+function extractBulletedMilestones(prompt) {
+  return prompt.split(/\r?\n/u).map((line) => line.match(/^\s*(?:[-*•]|\d+[.)、])\s+(.+)$/u)?.[1] ?? "").map((title) => sanitizeMilestoneTitle(title)).filter((title) => title.length > 0);
+}
+function milestoneProgressLabel(milestoneIndex, milestoneCount) {
+  return `Milestone ${milestoneIndex}/${milestoneCount}`;
+}
+function milestoneTaskTitle(prefix, milestoneIndex, milestoneCount, milestoneTitle) {
+  if (!prefix) {
+    return `${milestoneProgressLabel(milestoneIndex, milestoneCount)}: ${milestoneTitle}`;
+  }
+  return `${prefix} milestone ${milestoneIndex}/${milestoneCount}: ${milestoneTitle}`;
+}
+function createWorkPrompt(missionGoal, milestoneIndex, milestoneCount, milestoneTitle) {
   return [
-    "Execute the mission goal in the current workspace.",
-    `Mission goal: ${prompt.trim()}`
+    "Execute the current mission milestone in the current workspace.",
+    `Mission goal: ${missionGoal.trim()}`,
+    `Current milestone: ${milestoneTitle}`,
+    `Milestone progress: ${milestoneIndex}/${milestoneCount}`,
+    "Focus only on the current milestone before handing off to validation."
   ].join(`
 `);
 }
-function createValidationPrompt(prompt) {
+function createValidationPrompt(missionGoal, milestoneIndex, milestoneCount, milestoneTitle) {
   return [
     "Run validator review for the latest completed work in the current workspace.",
-    `Mission goal: ${prompt.trim()}`,
+    `Mission goal: ${missionGoal.trim()}`,
+    `Current milestone: ${milestoneTitle}`,
+    `Milestone progress: ${milestoneIndex}/${milestoneCount}`,
     "Return a validationSummary with verdict, summary, and findings."
   ].join(`
 `);
 }
-function createRepairPrompt(summary) {
+function createRepairPrompt(summary, taskDetail) {
   const findings = summary.findings.length ? summary.findings.map((finding, index) => {
     const location = finding.file && finding.line ? ` (${finding.file}:${finding.line})` : finding.file ? ` (${finding.file})` : "";
     return `${index + 1}. [${finding.severity}] ${finding.title}${location}: ${finding.detail}`;
@@ -719,12 +756,80 @@ function createRepairPrompt(summary) {
 `) : "No findings were provided.";
   return [
     "Repair the issues found during validation.",
+    taskDetail?.missionGoal ? `Mission goal: ${taskDetail.missionGoal}` : "",
+    taskDetail?.milestoneTitle ? `Current milestone: ${taskDetail.milestoneTitle}` : "",
+    taskDetail?.milestoneIndex && taskDetail.milestoneCount ? `Milestone progress: ${taskDetail.milestoneIndex}/${taskDetail.milestoneCount}` : "",
     `Validation verdict: ${summary.verdict}`,
     `Validation summary: ${summary.summary}`,
     "Findings:",
     findings
-  ].join(`
+  ].filter(Boolean).join(`
 `);
+}
+function serializeMilestoneDetail(prompt, missionGoal, milestoneIndex, milestoneCount, milestoneTitle, extra = {}) {
+  return serializeTaskDetail({
+    prompt,
+    missionGoal,
+    milestoneIndex,
+    milestoneCount,
+    milestoneTitle,
+    ...extra
+  });
+}
+function buildMissionPlan(prompt) {
+  const normalizedPrompt = prompt.trim();
+  if (!normalizedPrompt) {
+    throw new Error("prompt is required");
+  }
+  const numberedMilestones = extractNumberedMilestones(normalizedPrompt);
+  const bulletedMilestones = numberedMilestones.length > 1 ? [] : extractBulletedMilestones(normalizedPrompt);
+  const milestoneTitles = numberedMilestones.length > 1 ? numberedMilestones : bulletedMilestones.length > 1 ? bulletedMilestones : [normalizeWhitespace(normalizedPrompt)];
+  return {
+    goal: extractMissionGoal(normalizedPrompt),
+    milestones: milestoneTitles.map((title, index) => ({
+      index: index + 1,
+      title
+    })),
+    nextMilestoneIndex: Math.min(1, milestoneTitles.length)
+  };
+}
+function buildMilestoneTasks(missionId, plan, milestonePosition, options = {}) {
+  const milestone = plan.milestones[milestonePosition];
+  if (!milestone) {
+    throw new Error(`milestone ${milestonePosition + 1} is not available`);
+  }
+  const now = options.now ?? new Date().toISOString();
+  const validateAt = shiftIsoTimestamp(now, 1);
+  const workTaskId = createTaskId("work");
+  const providers = options.providers ?? DEFAULT_MISSION_PROVIDER_SELECTION;
+  const milestoneCount = plan.milestones.length;
+  return [
+    {
+      missionId,
+      taskId: workTaskId,
+      taskType: "work",
+      role: providers.worker,
+      status: "pending",
+      title: milestoneTaskTitle("", milestone.index, milestoneCount, milestone.title),
+      detail: serializeMilestoneDetail(createWorkPrompt(plan.goal, milestone.index, milestoneCount, milestone.title), plan.goal, milestone.index, milestoneCount, milestone.title),
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      missionId,
+      taskId: createTaskId("validate"),
+      taskType: "validate",
+      role: providers.validator,
+      status: "pending",
+      title: milestoneTaskTitle("Validate", milestone.index, milestoneCount, milestone.title),
+      detail: serializeMilestoneDetail(createValidationPrompt(plan.goal, milestone.index, milestoneCount, milestone.title), plan.goal, milestone.index, milestoneCount, milestone.title, {
+        sourceTaskId: workTaskId,
+        notes: "validator waits for the latest completed work task"
+      }),
+      createdAt: validateAt,
+      updatedAt: validateAt
+    }
+  ];
 }
 function parseTaskDetail(detail) {
   if (!detail) {
@@ -745,49 +850,12 @@ function parseTaskDetail(detail) {
     };
   }
 }
-function buildInitialTasks(missionId, prompt, options = {}) {
-  const normalizedPrompt = prompt.trim();
-  if (!normalizedPrompt) {
-    throw new Error("prompt is required");
-  }
-  const now = options.now ?? new Date().toISOString();
-  const validateAt = shiftIsoTimestamp(now, 1);
-  const workTaskId = createTaskId("work");
-  const providers = options.providers ?? DEFAULT_MISSION_PROVIDER_SELECTION;
-  return [
-    {
-      missionId,
-      taskId: workTaskId,
-      taskType: "work",
-      role: providers.worker,
-      status: "pending",
-      title: "Initial work",
-      detail: serializeTaskDetail({
-        prompt: createWorkPrompt(normalizedPrompt)
-      }),
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      missionId,
-      taskId: createTaskId("validate"),
-      taskType: "validate",
-      role: providers.validator,
-      status: "pending",
-      title: "Validate latest work",
-      detail: serializeTaskDetail({
-        prompt: createValidationPrompt(normalizedPrompt),
-        sourceTaskId: workTaskId,
-        notes: "validator waits for the latest completed work task"
-      }),
-      createdAt: validateAt,
-      updatedAt: validateAt
-    }
-  ];
-}
 function queueFollowUpAfterValidation(missionId, summary, options = {}) {
   const now = options.now ?? new Date().toISOString();
   const providers = options.providers ?? DEFAULT_MISSION_PROVIDER_SELECTION;
+  const taskDetail = options.taskDetail;
+  const repairIteration = (taskDetail?.repairIteration ?? 0) + 1;
+  const title = taskDetail?.milestoneIndex && taskDetail.milestoneCount && taskDetail.milestoneTitle ? `repair milestone ${taskDetail.milestoneIndex}/${taskDetail.milestoneCount}: ${taskDetail.milestoneTitle}` : "repair validation findings";
   return [
     {
       missionId,
@@ -795,11 +863,16 @@ function queueFollowUpAfterValidation(missionId, summary, options = {}) {
       taskType: "work",
       role: providers.worker,
       status: "pending",
-      title: "repair validation findings",
+      title,
       detail: serializeTaskDetail({
-        prompt: createRepairPrompt(summary),
+        prompt: createRepairPrompt(summary, taskDetail),
         summary: summary.summary,
-        validationSummary: summary
+        validationSummary: summary,
+        missionGoal: taskDetail?.missionGoal,
+        milestoneIndex: taskDetail?.milestoneIndex,
+        milestoneCount: taskDetail?.milestoneCount,
+        milestoneTitle: taskDetail?.milestoneTitle,
+        repairIteration
       }),
       createdAt: now,
       updatedAt: now
@@ -853,8 +926,15 @@ function summarizeValidation(summary) {
 }
 function createValidateTaskFromWork(missionId, sourceTask, output, providers, now) {
   const detail = parseTaskDetail(sourceTask.detail);
+  const milestoneIndex = detail?.milestoneIndex;
+  const milestoneCount = detail?.milestoneCount;
+  const milestoneTitle = detail?.milestoneTitle;
+  const repairIteration = detail?.repairIteration;
   const prompt = [
     "Run validator review for the latest completed work in the current workspace.",
+    detail?.missionGoal ? `Mission goal: ${detail.missionGoal}` : "",
+    milestoneTitle ? `Current milestone: ${milestoneTitle}` : "",
+    milestoneIndex && milestoneCount ? `Milestone progress: ${milestoneIndex}/${milestoneCount}` : "",
     `Source task: ${sourceTask.taskId}`,
     output ? `Worker output:
 ${output}` : "Worker output was not captured.",
@@ -870,11 +950,16 @@ ${detail.prompt}` : "",
     taskType: "validate",
     role: providers.validator,
     status: "pending",
-    title: "Validate repaired work",
+    title: milestoneIndex && milestoneCount && milestoneTitle ? `Validate milestone ${milestoneIndex}/${milestoneCount}${repairIteration ? ` repair ${repairIteration}` : ""}: ${milestoneTitle}` : "Validate repaired work",
     detail: serializeTaskDetail2({
       prompt,
       sourceTaskId: sourceTask.taskId,
-      workerOutput: output
+      workerOutput: output,
+      missionGoal: detail?.missionGoal,
+      milestoneIndex,
+      milestoneCount,
+      milestoneTitle,
+      repairIteration
     }),
     createdAt: now,
     updatedAt: now
@@ -893,6 +978,35 @@ function nextExecutableTask(tasks) {
     return task;
   }
   return null;
+}
+function queuePlannedMilestoneTasks(mission, providers, now) {
+  const plan = mission.plan;
+  if (!plan || plan.nextMilestoneIndex >= plan.milestones.length) {
+    return {
+      mission: {
+        ...mission,
+        status: "running",
+        updatedAt: now
+      },
+      createdTasks: []
+    };
+  }
+  const createdTasks = buildMilestoneTasks(mission.missionId, plan, plan.nextMilestoneIndex, {
+    now,
+    providers
+  });
+  return {
+    mission: {
+      ...mission,
+      status: "running",
+      updatedAt: now,
+      plan: {
+        ...plan,
+        nextMilestoneIndex: plan.nextMilestoneIndex + 1
+      }
+    },
+    createdTasks
+  };
 }
 async function persistMissionAndTasks(store, mission, tasks) {
   await store.upsertMission(mission);
@@ -946,16 +1060,18 @@ async function bootstrapMission(input) {
   }
   const now = clock(input.now);
   const providers = normalizeMissionProviderSelection(input.providers);
+  const plan = buildMissionPlan(normalizedPrompt);
   const mission = {
     missionId: createMissionId(),
     workspaceHash: input.store.workspaceHash,
     workspaceRoot: input.store.workspaceRoot,
     providers,
+    plan,
     status: "running",
     createdAt: now,
     updatedAt: now
   };
-  const tasks = buildInitialTasks(mission.missionId, normalizedPrompt, { now, providers });
+  const tasks = buildMilestoneTasks(mission.missionId, plan, 0, { now, providers });
   await persistMissionAndTasks(input.store, mission, tasks);
   return {
     mission,
@@ -1100,6 +1216,22 @@ async function runValidateTask(mission, task, input, now) {
       ...withTaskJobDetail(runningTask, job, finishedAt),
       status: "succeeded"
     };
+    const providers = normalizeMissionProviderSelection(mission.providers);
+    const queued = queuePlannedMilestoneTasks(mission, providers, finishedAt);
+    if (queued.createdTasks.length > 0) {
+      await persistMissionAndTasks(input.store, queued.mission, [
+        succeededTask,
+        ...queued.createdTasks
+      ]);
+      const latestTasks2 = await input.store.listTasks(mission.missionId);
+      return {
+        mission: queued.mission,
+        tasks: latestTasks2,
+        advancedTask: succeededTask,
+        createdTasks: queued.createdTasks,
+        nextTask: nextExecutableTask(latestTasks2)
+      };
+    }
     await input.store.upsertTask(succeededTask);
     const succeededMission = await completeMission(input.store, mission, "succeeded", job.validationSummary.summary, finishedAt);
     return {
@@ -1116,7 +1248,8 @@ async function runValidateTask(mission, task, input, now) {
   };
   const createdTasks = queueFollowUpAfterValidation(mission.missionId, job.validationSummary, {
     now: finishedAt,
-    providers: normalizeMissionProviderSelection(mission.providers)
+    providers: normalizeMissionProviderSelection(mission.providers),
+    taskDetail: parseTaskDetail(task.detail)
   });
   const runningMission = {
     ...mission,
@@ -1436,13 +1569,13 @@ async function runStart(args) {
     store,
     providers
   });
-  return [
+  const lines = [
     `Mission bootstrapped: ${result.mission.missionId}`,
     `Providers: worker ${result.mission.providers?.worker} | validator ${result.mission.providers?.validator}`,
-    ...result.tasks.map((task) => `- ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`),
-    "Use `/mission:status` to inspect progress and `/mission:resume <mission-id>` to advance one task."
-  ].join(`
-`);
+    `Milestones planned: ${result.mission.plan?.milestones.length ?? 1}`,
+    ...result.tasks.map((task) => `- ${task.taskId} (${task.taskType}/${task.role}) ${task.status} ${task.title}`)
+  ];
+  return runMissionLoop(result.mission.missionId, store, lines);
 }
 async function runProviders(args) {
   const store = await createRuntimeStateStore();
@@ -1490,6 +1623,8 @@ async function runResume(args) {
   const validator = createValidatorAdapter(providers.validator, {
     runCodexValidationSession: runValidatorSession
   });
+  const lines = [];
+  appendProviderInvocationLine(lines, execution.nextTask);
   const result = await resumeMission({
     missionId,
     store,
@@ -1506,9 +1641,7 @@ async function runResume(args) {
     ].join(`
 `);
   }
-  const lines = [
-    `Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`
-  ];
+  lines.push(`Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`);
   if (result.createdTasks.length > 0) {
     lines.push(...result.createdTasks.map((task) => `Queued task: ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`));
   }
@@ -1518,6 +1651,70 @@ async function runResume(args) {
   }));
   return lines.join(`
 `);
+}
+function appendAdvanceLines(lines, result) {
+  if (!result.advancedTask) {
+    return;
+  }
+  lines.push(`Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`);
+  if (result.createdTasks.length > 0) {
+    lines.push(...result.createdTasks.map((task) => `Queued task: ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`));
+  }
+}
+function appendProviderInvocationLine(lines, task) {
+  if (!task) {
+    return;
+  }
+  lines.push(`Calling ${task.role}: ${task.taskId} (${task.taskType}) ${task.title}`);
+}
+async function runMissionLoop(missionId, store, initialLines) {
+  const lines = [...initialLines];
+  const maxSteps = 50;
+  for (let step = 0;step < maxSteps; step += 1) {
+    const execution = await getMissionExecutionState(store, missionId);
+    const providers = execution.mission.providers ?? await store.getProviderSelection();
+    const validatorSupport = await inspectValidatorSupport();
+    if (missionNeedsValidationSupport(execution.nextTask) && !validatorSupport.available) {
+      lines.push(`Mission ${missionId} is blocked on validate task ${execution.nextTask.taskId}.`, `Codex validator is unavailable (${validatorSupport.message}). Install/login Codex CLI or set ${VALIDATOR_RUNNER_ENV} to a local runner script or binary to continue.`, renderMissionStatus({
+        mission: execution.mission,
+        tasks: execution.tasks
+      }));
+      return lines.join(`
+`);
+    }
+    const worker = createWorkerAdapter(providers.worker);
+    const validator = createValidatorAdapter(providers.validator, {
+      runCodexValidationSession: runValidatorSession
+    });
+    appendProviderInvocationLine(lines, execution.nextTask);
+    const result = await resumeMission({
+      missionId,
+      store,
+      worker,
+      validator
+    });
+    if (!result.advancedTask) {
+      if (lines.length === 0) {
+        lines.push(`Mission ${missionId} has no executable task to advance.`);
+      }
+      lines.push(renderMissionStatus({
+        mission: result.mission,
+        tasks: result.tasks
+      }));
+      return lines.join(`
+`);
+    }
+    appendAdvanceLines(lines, result);
+    if (!result.nextTask) {
+      lines.push(renderMissionStatus({
+        mission: result.mission,
+        tasks: result.tasks
+      }));
+      return lines.join(`
+`);
+    }
+  }
+  throw new Error(`mission ${missionId} exceeded ${maxSteps} runtime steps`);
 }
 async function main(argv = process.argv.slice(2)) {
   try {

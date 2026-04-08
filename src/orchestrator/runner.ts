@@ -11,7 +11,8 @@ import type { JobRecord } from "../types/job.js";
 import type { MissionRecord, TaskRecord } from "../types/mission.js";
 import type { MissionProviderSelection } from "../types/providers.js";
 import {
-  buildInitialTasks,
+  buildMilestoneTasks,
+  buildMissionPlan,
   parseTaskDetail,
   queueFollowUpAfterValidation,
 } from "./plan.js";
@@ -110,8 +111,17 @@ function createValidateTaskFromWork(
   now: string
 ): TaskRecord {
   const detail = parseTaskDetail(sourceTask.detail);
+  const milestoneIndex = detail?.milestoneIndex;
+  const milestoneCount = detail?.milestoneCount;
+  const milestoneTitle = detail?.milestoneTitle;
+  const repairIteration = detail?.repairIteration;
   const prompt = [
     "Run validator review for the latest completed work in the current workspace.",
+    detail?.missionGoal ? `Mission goal: ${detail.missionGoal}` : "",
+    milestoneTitle ? `Current milestone: ${milestoneTitle}` : "",
+    milestoneIndex && milestoneCount
+      ? `Milestone progress: ${milestoneIndex}/${milestoneCount}`
+      : "",
     `Source task: ${sourceTask.taskId}`,
     output ? `Worker output:\n${output}` : "Worker output was not captured.",
     detail?.prompt ? `Original worker prompt:\n${detail.prompt}` : "",
@@ -126,11 +136,19 @@ function createValidateTaskFromWork(
     taskType: "validate",
     role: providers.validator,
     status: "pending",
-    title: "Validate repaired work",
+    title:
+      milestoneIndex && milestoneCount && milestoneTitle
+        ? `Validate milestone ${milestoneIndex}/${milestoneCount}${repairIteration ? ` repair ${repairIteration}` : ""}: ${milestoneTitle}`
+        : "Validate repaired work",
     detail: serializeTaskDetail({
       prompt,
       sourceTaskId: sourceTask.taskId,
       workerOutput: output,
+      missionGoal: detail?.missionGoal,
+      milestoneIndex,
+      milestoneCount,
+      milestoneTitle,
+      repairIteration,
     }),
     createdAt: now,
     updatedAt: now,
@@ -155,6 +173,42 @@ function nextExecutableTask(tasks: TaskRecord[]): TaskRecord | null {
   }
 
   return null;
+}
+
+function queuePlannedMilestoneTasks(
+  mission: MissionRecord,
+  providers: MissionProviderSelection,
+  now: string
+): { mission: MissionRecord; createdTasks: TaskRecord[] } {
+  const plan = mission.plan;
+  if (!plan || plan.nextMilestoneIndex >= plan.milestones.length) {
+    return {
+      mission: {
+        ...mission,
+        status: "running",
+        updatedAt: now,
+      },
+      createdTasks: [],
+    };
+  }
+
+  const createdTasks = buildMilestoneTasks(mission.missionId, plan, plan.nextMilestoneIndex, {
+    now,
+    providers,
+  });
+
+  return {
+    mission: {
+      ...mission,
+      status: "running",
+      updatedAt: now,
+      plan: {
+        ...plan,
+        nextMilestoneIndex: plan.nextMilestoneIndex + 1,
+      },
+    },
+    createdTasks,
+  };
 }
 
 async function persistMissionAndTasks(
@@ -229,16 +283,18 @@ export async function bootstrapMission(
 
   const now = clock(input.now);
   const providers = normalizeMissionProviderSelection(input.providers);
+  const plan = buildMissionPlan(normalizedPrompt);
   const mission: MissionRecord = {
     missionId: createMissionId(),
     workspaceHash: input.store.workspaceHash,
     workspaceRoot: input.store.workspaceRoot,
     providers,
+    plan,
     status: "running",
     createdAt: now,
     updatedAt: now,
   };
-  const tasks = buildInitialTasks(mission.missionId, normalizedPrompt, { now, providers });
+  const tasks = buildMilestoneTasks(mission.missionId, plan, 0, { now, providers });
   await persistMissionAndTasks(input.store, mission, tasks);
 
   return {
@@ -446,6 +502,25 @@ async function runValidateTask(
       ...withTaskJobDetail(runningTask, job, finishedAt),
       status: "succeeded",
     };
+    const providers = normalizeMissionProviderSelection(mission.providers);
+    const queued = queuePlannedMilestoneTasks(mission, providers, finishedAt);
+
+    if (queued.createdTasks.length > 0) {
+      await persistMissionAndTasks(input.store, queued.mission, [
+        succeededTask,
+        ...queued.createdTasks,
+      ]);
+      const latestTasks = await input.store.listTasks(mission.missionId);
+
+      return {
+        mission: queued.mission,
+        tasks: latestTasks,
+        advancedTask: succeededTask,
+        createdTasks: queued.createdTasks,
+        nextTask: nextExecutableTask(latestTasks),
+      };
+    }
+
     await input.store.upsertTask(succeededTask);
     const succeededMission = await completeMission(
       input.store,
@@ -470,6 +545,7 @@ async function runValidateTask(
   const createdTasks = queueFollowUpAfterValidation(mission.missionId, job.validationSummary, {
     now: finishedAt,
     providers: normalizeMissionProviderSelection(mission.providers),
+    taskDetail: parseTaskDetail(task.detail),
   });
   const runningMission: MissionRecord = {
     ...mission,

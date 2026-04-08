@@ -8,16 +8,48 @@ export function repoPath(...parts: string[]): string {
   return path.join(repoRoot, ...parts);
 }
 
+export async function createFakeKimiBinary(root: string, options?: {
+  versionStdout?: string;
+  promptStdout?: string;
+}): Promise<string> {
+  const binaryPath = path.join(root, "kimi");
+  const versionStdout = options?.versionStdout ?? "kimi version test-fixture\n";
+  const promptStdout = options?.promptStdout ?? "fake kimi worker output\n";
+
+  await writeFile(
+    binaryPath,
+    `#!/usr/bin/env node
+if (process.argv.includes("--version")) {
+  process.stdout.write(${JSON.stringify(versionStdout)});
+  process.exit(0);
+}
+
+if (process.argv.includes("--prompt")) {
+  process.stdout.write(${JSON.stringify(promptStdout)});
+  process.exit(0);
+}
+
+process.stderr.write("unexpected kimi invocation: " + process.argv.slice(2).join(" ") + "\\n");
+process.exit(1);
+`,
+    "utf8"
+  );
+  await chmod(binaryPath, 0o755);
+  return binaryPath;
+}
+
 export async function createFakeCodexBinary(root: string, options?: {
   loginStatusExitCode?: number;
   loginStatusStdout?: string;
   execPayload?: string;
+  execLogPath?: string;
 }): Promise<string> {
   const binaryPath = path.join(root, "codex");
   const loginStatusExitCode = options?.loginStatusExitCode ?? 0;
   const loginStatusStdout = options?.loginStatusStdout ?? "Logged in using an API key - fake\n";
   const execPayload =
     options?.execPayload ?? '{"verdict":"pass","summary":"default codex runner passed","findings":[]}';
+  const execLogPath = options?.execLogPath ?? "";
 
   await writeFile(
     binaryPath,
@@ -31,6 +63,9 @@ if (args[0] === "login" && args[1] === "status") {
 }
 
 if (args[0] === "exec") {
+  if (${JSON.stringify(execLogPath)}) {
+    fs.appendFileSync(${JSON.stringify(execLogPath)}, "exec\\n", "utf8");
+  }
   const outputIndex = args.findIndex((arg) => arg === "-o" || arg === "--output-last-message");
   if (outputIndex >= 0 && args[outputIndex + 1]) {
     fs.writeFileSync(args[outputIndex + 1], ${JSON.stringify(execPayload)} + "\\n", "utf8");

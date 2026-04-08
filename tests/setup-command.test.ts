@@ -1,30 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { createFakeCodexBinary, repoPath } from "./test-helpers.js";
+import { createFakeCodexBinary, createFakeKimiBinary, repoPath } from "./test-helpers.js";
 
 const execFileAsync = promisify(execFile);
-
-async function createFakeKimiBinary(root: string): Promise<string> {
-  const binaryPath = path.join(root, "kimi");
-  await writeFile(
-    binaryPath,
-    `#!/usr/bin/env node
-if (process.argv.includes("--version")) {
-  process.stdout.write("kimi version test-fixture\\n");
-  process.exit(0);
-}
-process.stderr.write("unexpected invocation\\n");
-process.exit(1);
-`,
-    "utf8"
-  );
-  await chmod(binaryPath, 0o755);
-  return binaryPath;
-}
 
 describe("mission setup command", () => {
   it("reports unavailable local providers when binaries or runner are missing", async () => {

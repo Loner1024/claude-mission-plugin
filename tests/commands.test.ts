@@ -33,6 +33,15 @@ describe("mission command wrappers", () => {
     }
   });
 
+  it("tells the orchestrator to stay runtime-driven instead of editing directly", async () => {
+    const start = await readPluginFile("commands", "start.md");
+    const resume = await readPluginFile("commands", "resume.md");
+
+    expect(start.includes("Do not edit files directly")).toBe(true);
+    expect(start.includes("continue advancing runtime tasks automatically")).toBe(true);
+    expect(resume.includes("Do not edit files directly")).toBe(true);
+  });
+
   it("defines the mission orchestrator agent", async () => {
     const agent = await readPluginFile("agents", "mission-orchestrator.md");
     expect(agent).toMatch(/Claude 只能作为 orchestrator/);

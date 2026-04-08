@@ -26,11 +26,23 @@ export interface MissionResult {
   finishedAt?: string;
 }
 
+export interface MissionMilestone {
+  index: number;
+  title: string;
+}
+
+export interface MissionPlan {
+  goal: string;
+  milestones: MissionMilestone[];
+  nextMilestoneIndex: number;
+}
+
 export interface MissionRecord {
   missionId: string;
   workspaceHash: string;
   workspaceRoot: string;
   providers?: MissionProviderSelection;
+  plan?: MissionPlan;
   status: MissionStatus;
   createdAt: string;
   updatedAt: string;

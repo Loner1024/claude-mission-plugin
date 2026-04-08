@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { execFile } from "node:child_process";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -11,7 +11,7 @@ import {
   bootstrapMission,
   resumeMission,
 } from "../src/orchestrator/runner.js";
-import { createFakeCodexBinary, repoPath } from "./test-helpers.js";
+import { createFakeCodexBinary, createFakeKimiBinary, repoPath } from "./test-helpers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -312,6 +312,117 @@ describe("mission flow integration", () => {
       "kimi",
       "codex",
     ]);
+  });
+
+  it("queues the next milestone only after the current validate task passes", async () => {
+    const stateRoot = await mkdtemp(path.join(os.tmpdir(), "mission-flow-multi-state-"));
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-flow-multi-ws-"));
+    const store = await createRuntimeStateStore({ workspaceRoot, stateRoot });
+    const worker = new FakeWorkerAdapter("worker output");
+    const validator = new FakeValidatorAdapter({
+      verdict: "pass",
+      summary: "Looks good",
+      findings: [],
+    });
+
+    const bootstrapped = await bootstrapMission({
+      prompt: "实现双阶段任务。1. 搭建 provider 2. 接入 validator",
+      store,
+    });
+
+    expect(bootstrapped.mission.plan?.milestones.length).toBe(2);
+    expect(bootstrapped.tasks.map((task) => task.title)).toEqual([
+      "Milestone 1/2: 搭建 provider",
+      "Validate milestone 1/2: 搭建 provider",
+    ]);
+
+    const firstStep = await resumeMission({
+      missionId: bootstrapped.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+
+    expect(firstStep.advancedTask?.taskType).toBe("work");
+    expect(firstStep.createdTasks.length).toBe(0);
+
+    const secondStep = await resumeMission({
+      missionId: bootstrapped.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+    const missionAfterFirstValidate = await store.readMission(bootstrapped.mission.missionId);
+
+    expect(secondStep.advancedTask?.taskType).toBe("validate");
+    expect(secondStep.createdTasks.map((task) => task.title)).toEqual([
+      "Milestone 2/2: 接入 validator",
+      "Validate milestone 2/2: 接入 validator",
+    ]);
+    expect(missionAfterFirstValidate?.status).toBe("running");
+
+    await resumeMission({
+      missionId: bootstrapped.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+    const fourthStep = await resumeMission({
+      missionId: bootstrapped.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+    const missionAfterFinalValidate = await store.readMission(bootstrapped.mission.missionId);
+
+    expect(fourthStep.advancedTask?.taskType).toBe("validate");
+    expect(missionAfterFinalValidate?.status).toBe("succeeded");
+  });
+
+  it("runs the real main.ts start path through work and validate automatically when providers are available", async () => {
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-start-run-"));
+    await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");
+    const codexExecLogPath = path.join(workspaceRoot, "codex-exec.log");
+    const fakeKimiBinary = await createFakeKimiBinary(workspaceRoot, {
+      promptStdout: "worker output from fake kimi\n",
+    });
+    const fakeCodexBinary = await createFakeCodexBinary(workspaceRoot, {
+      execPayload: '{"verdict":"pass","summary":"validation passed","findings":[]}',
+      execLogPath: codexExecLogPath,
+    });
+    const store = await createRuntimeStateStore({ workspaceRoot });
+
+    const command = await execFileAsync(
+      "bun",
+      [
+        repoPath("src", "main.ts"),
+        "start",
+        "Run automatically after bootstrap. 1. Build worker adapter 2. Run validator review",
+      ],
+      {
+        cwd: workspaceRoot,
+        env: {
+          ...process.env,
+          KIMI_BINARY: fakeKimiBinary,
+          CODEX_BINARY: fakeCodexBinary,
+          MISSION_CODEX_VALIDATOR_RUNNER: "",
+        },
+      }
+    );
+
+    const mission = (await store.listMissions())[0];
+    const tasks = await store.listTasks(mission!.missionId);
+    const codexExecLog = await readFile(codexExecLogPath, "utf8");
+
+    expect(command.stdout.includes("Mission bootstrapped:")).toBe(true);
+    expect(command.stdout.includes("Advanced task:")).toBe(true);
+    expect(command.stdout.match(/Advanced task:/g)?.length).toBe(4);
+    expect(command.stdout.includes("Milestone 1/2")).toBe(true);
+    expect(command.stdout.includes("Milestone 2/2")).toBe(true);
+    expect(command.stdout.includes("(validate/codex) -> succeeded")).toBe(true);
+    expect(codexExecLog.trim().split("\n").length).toBe(2);
+    expect(mission?.status).toBe("succeeded");
+    expect(tasks.every((task) => task.status === "succeeded")).toBe(true);
   });
 
   it("fails the mission and validate task when validator startup throws instead of leaving the task running", async () => {

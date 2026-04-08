@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ValidationSummary } from "../src/adapters/validator.js";
 import {
+  buildMissionPlan,
   buildInitialTasks,
   queueFollowUpAfterValidation,
 } from "../src/orchestrator/plan.js";
@@ -19,6 +20,27 @@ describe("orchestrator plan", () => {
     expect(tasks.every((task) => task.status === "pending")).toBe(true);
     expect(tasks[0].detail?.includes(prompt)).toBe(true);
     expect(tasks[1].detail?.includes("validator")).toBe(true);
+  });
+
+  it("extracts numbered milestones and bootstraps the first task pair from milestone one", () => {
+    const missionId = "mission-multi";
+    const prompt =
+      "knowledge-core 一期迁移。任务列表： 1. 添加业务库 DB 连接 2. 实现真实 DBSourceBindingResolver 3. 接入火山检索";
+
+    const plan = buildMissionPlan(prompt);
+    const tasks = buildInitialTasks(missionId, prompt);
+
+    expect(plan.milestones.map((milestone) => milestone.title)).toEqual([
+      "添加业务库 DB 连接",
+      "实现真实 DBSourceBindingResolver",
+      "接入火山检索",
+    ]);
+    expect(tasks.length).toBe(2);
+    expect(tasks[0].title.includes("Milestone 1/3")).toBe(true);
+    expect(tasks[0].title.includes("添加业务库 DB 连接")).toBe(true);
+    expect(tasks[1].title.includes("Validate milestone 1/3")).toBe(true);
+    expect(tasks[0].detail?.includes("Current milestone: 添加业务库 DB 连接")).toBe(true);
+    expect(tasks[1].detail?.includes("Current milestone: 添加业务库 DB 连接")).toBe(true);
   });
 
   it("queues a repair work task after failed validation summary", () => {

@@ -380,14 +380,16 @@ async function runStart(args: string[]): Promise<string> {
     providers,
   });
 
-  return [
+  const lines = [
     `Mission bootstrapped: ${result.mission.missionId}`,
     `Providers: worker ${result.mission.providers?.worker} | validator ${result.mission.providers?.validator}`,
+    `Milestones planned: ${result.mission.plan?.milestones.length ?? 1}`,
     ...result.tasks.map(
-      (task) => `- ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`
+      (task) => `- ${task.taskId} (${task.taskType}/${task.role}) ${task.status} ${task.title}`
     ),
-    "Use `/mission:status` to inspect progress and `/mission:resume <mission-id>` to advance one task.",
-  ].join("\n");
+  ];
+
+  return runMissionLoop(result.mission.missionId, store, lines);
 }
 
 async function runProviders(args: string[]): Promise<string> {
@@ -438,6 +440,8 @@ async function runResume(args: string[]): Promise<string> {
   const validator = createValidatorAdapter(providers.validator, {
     runCodexValidationSession: runValidatorSession,
   });
+  const lines: string[] = [];
+  appendProviderInvocationLine(lines, execution.nextTask);
   const result = await resumeMission({
     missionId,
     store,
@@ -455,9 +459,9 @@ async function runResume(args: string[]): Promise<string> {
     ].join("\n");
   }
 
-  const lines = [
-    `Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`,
-  ];
+  lines.push(
+    `Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`
+  );
   if (result.createdTasks.length > 0) {
     lines.push(
       ...result.createdTasks.map(
@@ -472,6 +476,98 @@ async function runResume(args: string[]): Promise<string> {
     })
   );
   return lines.join("\n");
+}
+
+function appendAdvanceLines(
+  lines: string[],
+  result: Awaited<ReturnType<typeof resumeMission>>
+): void {
+  if (!result.advancedTask) {
+    return;
+  }
+
+  lines.push(
+    `Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`
+  );
+  if (result.createdTasks.length > 0) {
+    lines.push(
+      ...result.createdTasks.map(
+        (task) => `Queued task: ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`
+      )
+    );
+  }
+}
+
+function appendProviderInvocationLine(lines: string[], task: TaskRecord | null): void {
+  if (!task) {
+    return;
+  }
+
+  lines.push(`Calling ${task.role}: ${task.taskId} (${task.taskType}) ${task.title}`);
+}
+
+async function runMissionLoop(
+  missionId: string,
+  store: Awaited<ReturnType<typeof createRuntimeStateStore>>,
+  initialLines: string[]
+): Promise<string> {
+  const lines = [...initialLines];
+  const maxSteps = 50;
+
+  for (let step = 0; step < maxSteps; step += 1) {
+    const execution = await getMissionExecutionState(store, missionId);
+    const providers = execution.mission.providers ?? (await store.getProviderSelection());
+    const validatorSupport = await inspectValidatorSupport();
+    if (missionNeedsValidationSupport(execution.nextTask) && !validatorSupport.available) {
+      lines.push(
+        `Mission ${missionId} is blocked on validate task ${execution.nextTask!.taskId}.`,
+        `Codex validator is unavailable (${validatorSupport.message}). Install/login Codex CLI or set ${VALIDATOR_RUNNER_ENV} to a local runner script or binary to continue.`,
+        renderMissionStatus({
+          mission: execution.mission,
+          tasks: execution.tasks,
+        })
+      );
+      return lines.join("\n");
+    }
+
+    const worker = createWorkerAdapter(providers.worker);
+    const validator = createValidatorAdapter(providers.validator, {
+      runCodexValidationSession: runValidatorSession,
+    });
+    appendProviderInvocationLine(lines, execution.nextTask);
+    const result = await resumeMission({
+      missionId,
+      store,
+      worker,
+      validator,
+    });
+
+    if (!result.advancedTask) {
+      if (lines.length === 0) {
+        lines.push(`Mission ${missionId} has no executable task to advance.`);
+      }
+      lines.push(
+        renderMissionStatus({
+          mission: result.mission,
+          tasks: result.tasks,
+        })
+      );
+      return lines.join("\n");
+    }
+
+    appendAdvanceLines(lines, result);
+    if (!result.nextTask) {
+      lines.push(
+        renderMissionStatus({
+          mission: result.mission,
+          tasks: result.tasks,
+        })
+      );
+      return lines.join("\n");
+    }
+  }
+
+  throw new Error(`mission ${missionId} exceeded ${maxSteps} runtime steps`);
 }
 
 export default async function main(
