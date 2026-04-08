@@ -5,13 +5,13 @@
   },
   "metadata": {
     "description": "Mission plugin for Claude Code orchestration",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "plugins": [
     {
       "name": "mission",
       "description": "Run mission workflows with Kimi and Codex behind a single command surface.",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "author": {
         "name": "Local"
       },

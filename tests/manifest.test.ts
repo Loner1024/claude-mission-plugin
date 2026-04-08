@@ -31,4 +31,12 @@ describe("mission manifests", () => {
     const sourceDir = repoPath(listedPlugin.source);
     await access(sourceDir);
   });
+
+  it("ships the mission runtime bundle inside the plugin directory", async () => {
+    const packageJson = JSON.parse(await readFile(repoPath("package.json"), "utf8"));
+    expect(
+      String(packageJson.scripts.build).includes("plugins/mission/dist/mission-companion.js")
+    ).toBe(true);
+    await access(repoPath("plugins", "mission", "dist", "mission-companion.js"));
+  });
 });

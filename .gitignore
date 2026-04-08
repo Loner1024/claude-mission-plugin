@@ -1,3 +1,5 @@
 node_modules
 dist
+!plugins/mission/dist/
+!plugins/mission/dist/mission-companion.js
 .DS_Store

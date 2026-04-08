@@ -1,10 +1,10 @@
 {
   "name": "@local/claude-mission-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Claude mission orchestrator plugin with Kimi worker and Codex validator",
   "type": "module",
   "scripts": {
-    "build": "bun build ./src/main.ts --outfile=./dist/mission-companion.js --target=node",
+    "build": "bun build ./src/main.ts --outfile=./plugins/mission/dist/mission-companion.js --target=node",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "lint": "echo 'No linter configured'"
