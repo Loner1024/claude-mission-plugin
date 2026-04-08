@@ -1299,6 +1299,7 @@ function missionNeedsValidationSupport(task) {
 var VALIDATOR_RUNNER_ENV = "MISSION_CODEX_VALIDATOR_RUNNER";
 var CODEX_BINARY_ENV = "CODEX_BINARY";
 var TERMINAL_MISSION_STATUSES2 = new Set(["succeeded", "failed", "canceled"]);
+var MISSION_HEARTBEAT_INTERVAL_MS = 15000;
 function renderUsage() {
   return [
     "Mission runtime companion",
@@ -1320,6 +1321,18 @@ function renderUsage() {
     "  - `resume` advances one runnable task; if mission id is omitted it targets the latest active mission."
   ].join(`
 `);
+}
+function createMissionProgressReporter() {
+  return (line) => {
+    process.stderr.write(`${line}
+`);
+  };
+}
+function reportProgress(reporter, line) {
+  if (!reporter) {
+    return;
+  }
+  reporter(line);
 }
 function parseStdinArgument(raw) {
   return raw.split(/\s+/).map((token) => token.trim()).filter((token) => token.length > 0);
@@ -1605,7 +1618,11 @@ async function runStart(args) {
     `Milestones planned: ${result.mission.plan?.milestones.length ?? 1}`,
     ...result.tasks.map((task) => `- ${task.taskId} (${task.taskType}/${task.role}) ${task.status} ${task.title}`)
   ];
-  return runMissionLoop(result.mission.missionId, store, lines);
+  const progress = createMissionProgressReporter();
+  for (const line of lines) {
+    reportProgress(progress, line);
+  }
+  return runMissionLoop(result.mission.missionId, store, lines, progress);
 }
 async function runProviders(args) {
   const store = await createRuntimeStateStore();
@@ -1688,22 +1705,49 @@ async function resolveLatestActiveMissionId(store) {
   const active = missions.find((mission) => !TERMINAL_MISSION_STATUSES2.has(mission.status));
   return active?.missionId ?? null;
 }
-function appendAdvanceLines(lines, result) {
+function appendAdvanceLines(lines, result, progress) {
   if (!result.advancedTask) {
     return;
   }
-  lines.push(`Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`);
+  const advancedLine = `Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`;
+  lines.push(advancedLine);
+  reportProgress(progress, advancedLine);
   if (result.createdTasks.length > 0) {
-    lines.push(...result.createdTasks.map((task) => `Queued task: ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`));
+    const queuedLines = result.createdTasks.map((task) => `Queued task: ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`);
+    lines.push(...queuedLines);
+    for (const line of queuedLines) {
+      reportProgress(progress, line);
+    }
   }
 }
-function appendProviderInvocationLine(lines, task) {
+function appendProviderInvocationLine(lines, task, progress) {
   if (!task) {
     return;
   }
-  lines.push(`Calling ${task.role}: ${task.taskId} (${task.taskType}) ${task.title}`);
+  const line = `Calling ${task.role}: ${task.taskId} (${task.taskType}) ${task.title}`;
+  lines.push(line);
+  reportProgress(progress, line);
 }
-async function runMissionLoop(missionId, store, initialLines) {
+function formatMissionHeartbeat(task, elapsedSeconds) {
+  return `Task still running: ${task.taskId} (${task.taskType}/${task.role}) ${elapsedSeconds}s elapsed`;
+}
+async function runStepWithHeartbeat(task, reporter, run) {
+  if (!task || !reporter) {
+    return run();
+  }
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    const elapsedSeconds = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+    reportProgress(reporter, formatMissionHeartbeat(task, elapsedSeconds));
+  }, MISSION_HEARTBEAT_INTERVAL_MS);
+  timer.unref();
+  try {
+    return await run();
+  } finally {
+    clearInterval(timer);
+  }
+}
+async function runMissionLoop(missionId, store, initialLines, progress) {
   const lines = [...initialLines];
   const maxSteps = 50;
   for (let step = 0;step < maxSteps; step += 1) {
@@ -1711,10 +1755,18 @@ async function runMissionLoop(missionId, store, initialLines) {
     const providers = execution.mission.providers ?? await store.getProviderSelection();
     const validatorSupport = await inspectValidatorSupport();
     if (missionNeedsValidationSupport(execution.nextTask) && !validatorSupport.available) {
-      lines.push(`Mission ${missionId} is blocked on validate task ${execution.nextTask.taskId}.`, `Codex validator is unavailable (${validatorSupport.message}). Install/login Codex CLI or set ${VALIDATOR_RUNNER_ENV} to a local runner script or binary to continue.`, renderMissionStatus({
-        mission: execution.mission,
-        tasks: execution.tasks
-      }));
+      const blockedLines = [
+        `Mission ${missionId} is blocked on validate task ${execution.nextTask.taskId}.`,
+        `Codex validator is unavailable (${validatorSupport.message}). Install/login Codex CLI or set ${VALIDATOR_RUNNER_ENV} to a local runner script or binary to continue.`,
+        renderMissionStatus({
+          mission: execution.mission,
+          tasks: execution.tasks
+        })
+      ];
+      lines.push(...blockedLines);
+      for (const line of blockedLines) {
+        reportProgress(progress, line);
+      }
       return lines.join(`
 `);
     }
@@ -1722,30 +1774,36 @@ async function runMissionLoop(missionId, store, initialLines) {
     const validator = createValidatorAdapter(providers.validator, {
       runCodexValidationSession: runValidatorSession
     });
-    appendProviderInvocationLine(lines, execution.nextTask);
-    const result = await resumeMission({
+    appendProviderInvocationLine(lines, execution.nextTask, progress);
+    const result = await runStepWithHeartbeat(execution.nextTask, progress, () => resumeMission({
       missionId,
       store,
       worker,
       validator
-    });
+    }));
     if (!result.advancedTask) {
       if (lines.length === 0) {
-        lines.push(`Mission ${missionId} has no executable task to advance.`);
+        const line = `Mission ${missionId} has no executable task to advance.`;
+        lines.push(line);
+        reportProgress(progress, line);
       }
-      lines.push(renderMissionStatus({
+      const missionStatus = renderMissionStatus({
         mission: result.mission,
         tasks: result.tasks
-      }));
+      });
+      lines.push(missionStatus);
+      reportProgress(progress, missionStatus);
       return lines.join(`
 `);
     }
-    appendAdvanceLines(lines, result);
+    appendAdvanceLines(lines, result, progress);
     if (!result.nextTask) {
-      lines.push(renderMissionStatus({
+      const missionStatus = renderMissionStatus({
         mission: result.mission,
         tasks: result.tasks
-      }));
+      });
+      lines.push(missionStatus);
+      reportProgress(progress, missionStatus);
       return lines.join(`
 `);
     }
