@@ -38,13 +38,16 @@ describe("mission command wrappers", () => {
     const resume = await readPluginFile("commands", "resume.md");
 
     expect(start.includes("Do not edit files directly")).toBe(true);
+    expect(start.includes("Never use Claude Agent/Task subagents")).toBe(true);
     expect(start.includes("continue advancing runtime tasks automatically")).toBe(true);
     expect(resume.includes("Do not edit files directly")).toBe(true);
+    expect(resume.includes("Never use Claude Agent/Task subagents")).toBe(true);
   });
 
   it("defines the mission orchestrator agent", async () => {
     const agent = await readPluginFile("agents", "mission-orchestrator.md");
     expect(agent).toMatch(/Claude 只能作为 orchestrator/);
+    expect(agent).toMatch(/Never use Claude Agent\/Task subagents/);
     expect(agent).toMatch(/work.*validate/s);
   });
 });

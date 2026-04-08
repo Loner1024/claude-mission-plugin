@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createFakeCodexBinary, repoPath } from "./test-helpers.js";
+import { repoPath } from "./test-helpers.js";
 
 type HookEntry = {
   matcher?: string;
@@ -70,7 +70,11 @@ async function runHookCommand(
   return await new Promise((resolve, reject) => {
     const child = spawn("bash", ["-lc", command], {
       cwd,
-      env: env ?? process.env,
+      env: {
+        ...process.env,
+        ...env,
+        CLAUDE_PLUGIN_ROOT: repoPath("plugins", "mission"),
+      },
       stdio: ["pipe", "pipe", "pipe"],
     });
     const stdoutChunks: Buffer[] = [];
@@ -118,77 +122,37 @@ function firstCommand(entry: HookEntry): string {
 }
 
 describe("mission hook guardrails", () => {
-  it("defines PreToolUse guardrails for write tools and risky bash", async () => {
+  it("defines PreToolUse guardrails for write tools, agent subagents, and risky bash", async () => {
     const settings = await readHooks();
     const writeGuard = findPreToolHook(settings, "Edit|Write|MultiEdit");
+    const agentGuard = findPreToolHook(settings, "Agent|Task");
     const bashGuard = findPreToolHook(settings, "Bash");
 
-    expect(writeGuard.description?.includes("active runnable task required")).toBe(true);
-    expect(bashGuard.description?.includes("active runnable task required")).toBe(true);
-    expect(firstCommand(writeGuard).includes("node -e")).toBe(true);
-    expect(firstCommand(bashGuard).includes("node -e")).toBe(true);
+    expect(writeGuard.description?.includes("active mission")).toBe(true);
+    expect(agentGuard.description?.includes("active mission")).toBe(true);
+    expect(bashGuard.description?.includes("active mission")).toBe(true);
+    expect(firstCommand(writeGuard).includes('mission-guardrail.cjs" write')).toBe(true);
+    expect(firstCommand(agentGuard).includes('mission-guardrail.cjs" agent')).toBe(true);
+    expect(firstCommand(bashGuard).includes('mission-guardrail.cjs" risky-bash')).toBe(true);
   });
 
-  it("blocks write tool when there is no active runnable task", async () => {
+  it("allows write tool when there is no active mission", async () => {
     const settings = await readHooks();
     const command = firstCommand(findPreToolHook(settings, "Edit|Write|MultiEdit"));
     const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-empty-"));
     const input = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "README.md" } });
 
     const result = await runHookCommand(input, command, cwd, {
-      ...process.env,
       CODEX_BINARY: path.join(cwd, "missing-codex"),
-      MISSION_CODEX_VALIDATOR_RUNNER: "",
-    });
-    expect(result.code).not.toBe(0);
-    expect(result.stderr.includes("active runnable task required")).toBe(true);
-  });
-
-  it("allows write when validate is next and default codex runner is available", async () => {
-    const settings = await readHooks();
-    const command = firstCommand(findPreToolHook(settings, "Edit|Write|MultiEdit"));
-    const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-validate-allowed-"));
-    const fakeCodexBinary = await createFakeCodexBinary(cwd);
-    const now = new Date().toISOString();
-    await seedMissionRuntimeState({
-      cwd,
-      missionId: "mission-validate-3",
-      tasks: [
-        {
-          missionId: "mission-validate-3",
-          taskId: "task-work-1",
-          taskType: "work",
-          role: "kimi",
-          status: "succeeded",
-          title: "done work",
-          createdAt: now,
-          updatedAt: now,
-        },
-        {
-          missionId: "mission-validate-3",
-          taskId: "task-validate-1",
-          taskType: "validate",
-          role: "codex",
-          status: "pending",
-          title: "validate work",
-          createdAt: new Date(Date.now() + 1).toISOString(),
-          updatedAt: new Date(Date.now() + 1).toISOString(),
-        },
-      ],
-    });
-    const input = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "README.md" } });
-
-    const result = await runHookCommand(input, command, cwd, {
-      ...process.env,
-      CODEX_BINARY: fakeCodexBinary,
       MISSION_CODEX_VALIDATOR_RUNNER: "",
     });
 
     expect(result.code).toBe(0);
+    expect(result.stdout.trim()).toBe("");
     expect(result.stderr.trim()).toBe("");
   });
 
-  it("allows write tool when pending task exists in runtime state", async () => {
+  it("blocks write tool when an active mission exists", async () => {
     const settings = await readHooks();
     const command = firstCommand(findPreToolHook(settings, "Edit|Write|MultiEdit"));
     const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-active-"));
@@ -208,10 +172,30 @@ describe("mission hook guardrails", () => {
         },
       ],
     });
+
     const input = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "README.md" } });
+    const result = await runHookCommand(input, command, cwd, {
+      CODEX_BINARY: path.join(cwd, "missing-codex"),
+      MISSION_CODEX_VALIDATOR_RUNNER: "",
+    });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr.includes("mission id: mission-1")).toBe(true);
+    expect(result.stderr.includes("next task: task-1 (work/kimi) do work")).toBe(true);
+    expect(result.stderr.includes("Run: /mission:resume mission-1")).toBe(true);
+    expect(result.stderr.includes("Never use Claude Agent/Task subagents")).toBe(true);
+  });
+
+  it("allows Agent tool when there is no active mission", async () => {
+    const settings = await readHooks();
+    const command = firstCommand(findPreToolHook(settings, "Agent|Task"));
+    const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-agent-empty-"));
+    const input = JSON.stringify({
+      tool_name: "Task",
+      tool_input: { description: "should pass because no mission is active" },
+    });
 
     const result = await runHookCommand(input, command, cwd, {
-      ...process.env,
       CODEX_BINARY: path.join(cwd, "missing-codex"),
       MISSION_CODEX_VALIDATOR_RUNNER: "",
     });
@@ -221,7 +205,43 @@ describe("mission hook guardrails", () => {
     expect(result.stderr.trim()).toBe("");
   });
 
-  it("blocks write when next executable task is validate but validator runner is missing", async () => {
+  it("blocks Agent tool when an active mission exists", async () => {
+    const settings = await readHooks();
+    const command = firstCommand(findPreToolHook(settings, "Agent|Task"));
+    const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-agent-active-"));
+    await seedMissionRuntimeState({
+      cwd,
+      missionId: "mission-agent-1",
+      tasks: [
+        {
+          missionId: "mission-agent-1",
+          taskId: "task-work-1",
+          taskType: "work",
+          role: "kimi",
+          status: "pending",
+          title: "do work",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    const input = JSON.stringify({
+      tool_name: "Agent",
+      tool_input: { description: "Implement directly with Claude subagent" },
+    });
+    const result = await runHookCommand(input, command, cwd, {
+      CODEX_BINARY: path.join(cwd, "missing-codex"),
+      MISSION_CODEX_VALIDATOR_RUNNER: "",
+    });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr.includes("mission id: mission-agent-1")).toBe(true);
+    expect(result.stderr.includes("next task: task-work-1 (work/kimi) do work")).toBe(true);
+    expect(result.stderr.includes("Never use Claude Agent/Task subagents")).toBe(true);
+  });
+
+  it("blocks write when validate is next and validator runner is missing", async () => {
     const settings = await readHooks();
     const command = firstCommand(findPreToolHook(settings, "Edit|Write|MultiEdit"));
     const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-validate-blocked-"));
@@ -252,59 +272,52 @@ describe("mission hook guardrails", () => {
         },
       ],
     });
-    const input = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "README.md" } });
 
+    const input = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "README.md" } });
     const result = await runHookCommand(input, command, cwd, {
-      ...process.env,
       CODEX_BINARY: path.join(cwd, "missing-codex"),
       MISSION_CODEX_VALIDATOR_RUNNER: "",
     });
+
     expect(result.code).not.toBe(0);
-    expect(result.stderr.includes("active runnable task required")).toBe(true);
+    expect(result.stderr.includes("mission id: mission-validate-1")).toBe(true);
+    expect(result.stderr.includes("next task: task-validate-1 (validate/codex) validate work")).toBe(true);
+    expect(result.stderr.includes("Fix Codex login or MISSION_CODEX_VALIDATOR_RUNNER")).toBe(true);
   });
 
-  it("blocks risky bash when validate is next but validator runner is missing", async () => {
+  it("blocks risky bash when an active mission exists", async () => {
     const settings = await readHooks();
     const command = firstCommand(findPreToolHook(settings, "Bash"));
-    const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-bash-validate-blocked-"));
+    const cwd = await mkdtemp(path.join(tmpdir(), "mission-hooks-bash-active-"));
     const now = new Date().toISOString();
     await seedMissionRuntimeState({
       cwd,
-      missionId: "mission-validate-2",
+      missionId: "mission-bash-1",
       tasks: [
         {
-          missionId: "mission-validate-2",
+          missionId: "mission-bash-1",
           taskId: "task-work-1",
           taskType: "work",
           role: "kimi",
-          status: "succeeded",
-          title: "done work",
+          status: "pending",
+          title: "do work",
           createdAt: now,
           updatedAt: now,
         },
-        {
-          missionId: "mission-validate-2",
-          taskId: "task-validate-1",
-          taskType: "validate",
-          role: "codex",
-          status: "pending",
-          title: "validate work",
-          createdAt: new Date(Date.now() + 1).toISOString(),
-          updatedAt: new Date(Date.now() + 1).toISOString(),
-        },
       ],
     });
+
     const input = JSON.stringify({
       tool_name: "Bash",
       tool_input: { command: "rm -rf ./tmp-output" },
     });
-
     const result = await runHookCommand(input, command, cwd, {
-      ...process.env,
       CODEX_BINARY: path.join(cwd, "missing-codex"),
       MISSION_CODEX_VALIDATOR_RUNNER: "",
     });
+
     expect(result.code).not.toBe(0);
-    expect(result.stderr.includes("active runnable task required")).toBe(true);
+    expect(result.stderr.includes("mission id: mission-bash-1")).toBe(true);
+    expect(result.stderr.includes("Run: /mission:resume mission-bash-1")).toBe(true);
   });
 });
