@@ -15,6 +15,11 @@ type ValidatorAdapterFactoryOptions = {
   runCodexValidationSession?: (input: StartValidationInput) => Promise<unknown>;
 };
 
+type WorkerAdapterFactoryOptions = {
+  onKimiStdoutChunk?: (chunk: string) => void;
+  onKimiStderrChunk?: (chunk: string) => void;
+};
+
 function isWorkerProvider(value: string): value is WorkerProviderId {
   return WORKER_PROVIDERS.includes(value as WorkerProviderId);
 }
@@ -70,10 +75,16 @@ export function listValidatorProviders(): string {
   return VALIDATOR_PROVIDERS.join(", ");
 }
 
-export function createWorkerAdapter(provider: WorkerProviderId): WorkerAdapter {
+export function createWorkerAdapter(
+  provider: WorkerProviderId,
+  options: WorkerAdapterFactoryOptions = {}
+): WorkerAdapter {
   switch (provider) {
     case "kimi":
-      return new KimiCliWorkerAdapter();
+      return new KimiCliWorkerAdapter({
+        onStdoutChunk: options.onKimiStdoutChunk,
+        onStderrChunk: options.onKimiStderrChunk,
+      });
   }
 }
 

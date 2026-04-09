@@ -1,6 +1,6 @@
 {
   "name": "mission",
-  "version": "0.1.5",
+  "version": "0.1.8",
   "description": "Mission orchestration plugin for Claude Code.",
   "author": {
     "name": "Local"

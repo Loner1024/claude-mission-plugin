@@ -90,15 +90,24 @@ async function writeJsonRecord(filePath, payload) {
 `, "utf8");
   await rename(tempPath, filePath);
 }
-async function collectOutput(child) {
+async function collectOutput(child, options = {}) {
+  const { onStdoutChunk, onStderrChunk } = options;
   return new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
     child.stdout?.on("data", (chunk) => {
-      stdout += chunk.toString();
+      const text = chunk.toString();
+      stdout += text;
+      if (onStdoutChunk) {
+        onStdoutChunk(text);
+      }
     });
     child.stderr?.on("data", (chunk) => {
-      stderr += chunk.toString();
+      const text = chunk.toString();
+      stderr += text;
+      if (onStderrChunk) {
+        onStderrChunk(text);
+      }
     });
     child.on("error", reject);
     child.on("close", (code, signal) => {
@@ -238,7 +247,10 @@ class KimiCliWorkerAdapter {
       env: this.execEnv(),
       stdio: ["ignore", "pipe", "pipe"]
     });
-    return collectOutput(child);
+    return collectOutput(child, {
+      onStdoutChunk: this.options.onStdoutChunk,
+      onStderrChunk: this.options.onStderrChunk
+    });
   }
 }
 
@@ -500,10 +512,13 @@ function listWorkerProviders() {
 function listValidatorProviders() {
   return VALIDATOR_PROVIDERS.join(", ");
 }
-function createWorkerAdapter(provider) {
+function createWorkerAdapter(provider, options = {}) {
   switch (provider) {
     case "kimi":
-      return new KimiCliWorkerAdapter;
+      return new KimiCliWorkerAdapter({
+        onStdoutChunk: options.onKimiStdoutChunk,
+        onStderrChunk: options.onKimiStderrChunk
+      });
   }
 }
 function createValidatorAdapter(provider, options = {}) {
@@ -730,21 +745,41 @@ function milestoneTaskTitle(prefix, milestoneIndex, milestoneCount, milestoneTit
 }
 function createWorkPrompt(missionGoal, milestoneIndex, milestoneCount, milestoneTitle) {
   return [
-    "Execute the current mission milestone in the current workspace.",
+    "Mission worker task (work): implement only the current milestone in this workspace.",
+    "",
+    "Execution model:",
+    "- Follow mission-orchestrator flow: work -> validate -> repair (if needed).",
+    "- Do not jump to later milestones.",
+    "- Keep changes scoped to this milestone.",
+    "",
+    "Scope:",
     `Mission goal: ${missionGoal.trim()}`,
     `Current milestone: ${milestoneTitle}`,
     `Milestone progress: ${milestoneIndex}/${milestoneCount}`,
-    "Focus only on the current milestone before handing off to validation."
+    "",
+    "Quality requirements:",
+    "- Apply TDD for code changes (red -> green -> refactor).",
+    "- Run targeted verification commands before handoff.",
+    "- Record concrete evidence (commands, exit codes, and observations).",
+    "- Report discovered issues and any unfinished non-blocking items explicitly."
   ].join(`
 `);
 }
 function createValidationPrompt(missionGoal, milestoneIndex, milestoneCount, milestoneTitle) {
   return [
-    "Run validator review for the latest completed work in the current workspace.",
+    "Mission validator task (validate): review the latest completed work for the current milestone.",
+    "",
+    "Validation scope:",
     `Mission goal: ${missionGoal.trim()}`,
     `Current milestone: ${milestoneTitle}`,
     `Milestone progress: ${milestoneIndex}/${milestoneCount}`,
-    "Return a validationSummary with verdict, summary, and findings."
+    "",
+    "Output contract:",
+    "- Return validationSummary with verdict, summary, and findings.",
+    "- Use verdict pass only when no actionable issues remain.",
+    "- Use verdict warning for non-blocking follow-ups.",
+    "- Use verdict fail for blocking defects that require repair.",
+    "- Include file and line when possible for each finding."
   ].join(`
 `);
 }
@@ -755,7 +790,8 @@ function createRepairPrompt(summary, taskDetail) {
   }).join(`
 `) : "No findings were provided.";
   return [
-    "Repair the issues found during validation.",
+    "Mission worker repair task: address validator findings for the current milestone.",
+    "Follow mission-orchestrator flow and prepare output for validator rerun.",
     taskDetail?.missionGoal ? `Mission goal: ${taskDetail.missionGoal}` : "",
     taskDetail?.milestoneTitle ? `Current milestone: ${taskDetail.milestoneTitle}` : "",
     taskDetail?.milestoneIndex && taskDetail.milestoneCount ? `Milestone progress: ${taskDetail.milestoneIndex}/${taskDetail.milestoneCount}` : "",
@@ -931,7 +967,7 @@ function createValidateTaskFromWork(missionId, sourceTask, output, providers, no
   const milestoneTitle = detail?.milestoneTitle;
   const repairIteration = detail?.repairIteration;
   const prompt = [
-    "Run validator review for the latest completed work in the current workspace.",
+    "Mission validator task (validate): review the latest completed work for the current milestone.",
     detail?.missionGoal ? `Mission goal: ${detail.missionGoal}` : "",
     milestoneTitle ? `Current milestone: ${milestoneTitle}` : "",
     milestoneIndex && milestoneCount ? `Milestone progress: ${milestoneIndex}/${milestoneCount}` : "",
@@ -940,7 +976,13 @@ function createValidateTaskFromWork(missionId, sourceTask, output, providers, no
 ${output}` : "Worker output was not captured.",
     detail?.prompt ? `Original worker prompt:
 ${detail.prompt}` : "",
-    "Return a validationSummary with verdict, summary, and findings."
+    "",
+    "Output contract:",
+    "- Return validationSummary with verdict, summary, and findings.",
+    "- Use verdict pass only when no actionable issues remain.",
+    "- Use verdict warning for non-blocking follow-ups.",
+    "- Use verdict fail for blocking defects that require repair.",
+    "- Include file and line when possible for each finding."
   ].filter(Boolean).join(`
 
 `);
@@ -1298,8 +1340,21 @@ function missionNeedsValidationSupport(task) {
 // src/main.ts
 var VALIDATOR_RUNNER_ENV = "MISSION_CODEX_VALIDATOR_RUNNER";
 var CODEX_BINARY_ENV = "CODEX_BINARY";
+var HEARTBEAT_INTERVAL_ENV = "MISSION_HEARTBEAT_INTERVAL_MS";
 var TERMINAL_MISSION_STATUSES2 = new Set(["succeeded", "failed", "canceled"]);
-var MISSION_HEARTBEAT_INTERVAL_MS = 15000;
+var DEFAULT_MISSION_HEARTBEAT_INTERVAL_MS = 15000;
+var MISSION_HEARTBEAT_INTERVAL_MS = parseHeartbeatIntervalMs();
+function parseHeartbeatIntervalMs() {
+  const raw = process.env[HEARTBEAT_INTERVAL_ENV]?.trim();
+  if (!raw) {
+    return DEFAULT_MISSION_HEARTBEAT_INTERVAL_MS;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_MISSION_HEARTBEAT_INTERVAL_MS;
+  }
+  return parsed;
+}
 function renderUsage() {
   return [
     "Mission runtime companion",
@@ -1406,14 +1461,23 @@ function resolveConfiguredValidatorRunnerCommand() {
     args: []
   };
 }
-async function collectChildOutput(child, stdinPayload) {
+async function collectChildOutput(child, options = {}) {
+  const { stdinPayload, onStdoutChunk, onStderrChunk } = options;
   const stdoutChunks = [];
   const stderrChunks = [];
   child.stdout?.on("data", (chunk) => {
-    stdoutChunks.push(Buffer.from(chunk));
+    const buffered = Buffer.from(chunk);
+    stdoutChunks.push(buffered);
+    if (onStdoutChunk) {
+      onStdoutChunk(buffered.toString("utf8"));
+    }
   });
   child.stderr?.on("data", (chunk) => {
-    stderrChunks.push(Buffer.from(chunk));
+    const buffered = Buffer.from(chunk);
+    stderrChunks.push(buffered);
+    if (onStderrChunk) {
+      onStderrChunk(buffered.toString("utf8"));
+    }
   });
   const exitResult = await new Promise((resolve, reject) => {
     child.on("error", reject);
@@ -1480,8 +1544,13 @@ async function runConfiguredValidatorSession(input) {
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"]
   });
-  const outcome = await collectChildOutput(child, `${JSON.stringify(input)}
-`);
+  const outcome = await collectChildOutput(child, {
+    stdinPayload: `${JSON.stringify(input)}
+`,
+    onStderrChunk: (chunk) => {
+      process.stderr.write(chunk);
+    }
+  });
   if (outcome.code !== 0) {
     throw new Error(outcome.stderr || `validator runner exited with code ${outcome.code}${outcome.signal ? ` (${outcome.signal})` : ""}`);
   }
@@ -1494,6 +1563,7 @@ function buildDefaultCodexValidatorPrompt(input) {
   return [
     "You are the default Codex validator runner for the Claude mission plugin.",
     "Review the current workspace and the validation request below.",
+    "Follow mission-orchestrator validator behavior: validate current scope only, return actionable findings for any repair loop.",
     "Return exactly one JSON object and nothing else.",
     'JSON shape: {"verdict":"pass|fail|warning","summary":"string","findings":[{"severity":"critical|high|medium|low","title":"string","detail":"string","file":"optional","line":123}]}',
     "Rules:",
@@ -1526,7 +1596,11 @@ async function runDefaultCodexValidatorSession(input) {
       env: process.env,
       stdio: ["ignore", "ignore", "pipe"]
     });
-    const outcome = await collectChildOutput(child);
+    const outcome = await collectChildOutput(child, {
+      onStderrChunk: (chunk) => {
+        process.stderr.write(chunk);
+      }
+    });
     if (outcome.code !== 0) {
       throw new Error(outcome.stderr || `codex default validator exited with code ${outcome.code}${outcome.signal ? ` (${outcome.signal})` : ""}`);
     }
@@ -1667,36 +1741,45 @@ async function runResume(args) {
     ].join(`
 `);
   }
-  const worker = createWorkerAdapter(providers.worker);
+  const worker = createWorkerAdapter(providers.worker, {
+    onKimiStdoutChunk: (chunk) => {
+      process.stderr.write(chunk);
+    },
+    onKimiStderrChunk: (chunk) => {
+      process.stderr.write(chunk);
+    }
+  });
   const validator = createValidatorAdapter(providers.validator, {
     runCodexValidationSession: runValidatorSession
   });
+  const progress = createMissionProgressReporter();
   const lines = [];
-  appendProviderInvocationLine(lines, execution.nextTask);
-  const result = await resumeMission({
+  appendProviderInvocationLine(lines, execution.nextTask, progress);
+  const result = await runStepWithHeartbeat(execution.nextTask, progress, () => resumeMission({
     missionId,
     store,
     worker,
     validator
-  });
+  }));
   if (!result.advancedTask) {
-    return [
-      `Mission ${missionId} has no executable task to advance.`,
-      renderMissionStatus({
-        mission: result.mission,
-        tasks: result.tasks
-      })
-    ].join(`
+    const emptyLine = `Mission ${missionId} has no executable task to advance.`;
+    const status = renderMissionStatus({
+      mission: result.mission,
+      tasks: result.tasks
+    });
+    lines.push(emptyLine, status);
+    reportProgress(progress, emptyLine);
+    reportProgress(progress, status);
+    return lines.join(`
 `);
   }
-  lines.push(`Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`);
-  if (result.createdTasks.length > 0) {
-    lines.push(...result.createdTasks.map((task) => `Queued task: ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`));
-  }
-  lines.push(renderMissionStatus({
+  appendAdvanceLines(lines, result, progress);
+  const missionStatus = renderMissionStatus({
     mission: result.mission,
     tasks: result.tasks
-  }));
+  });
+  lines.push(missionStatus);
+  reportProgress(progress, missionStatus);
   return lines.join(`
 `);
 }
@@ -1770,7 +1853,14 @@ async function runMissionLoop(missionId, store, initialLines, progress) {
       return lines.join(`
 `);
     }
-    const worker = createWorkerAdapter(providers.worker);
+    const worker = createWorkerAdapter(providers.worker, {
+      onKimiStdoutChunk: (chunk) => {
+        process.stderr.write(chunk);
+      },
+      onKimiStderrChunk: (chunk) => {
+        process.stderr.write(chunk);
+      }
+    });
     const validator = createValidatorAdapter(providers.validator, {
       runCodexValidationSession: runValidatorSession
     });

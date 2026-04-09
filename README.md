@@ -16,7 +16,7 @@
 
 ### 功能特性
 
-- 单一命令面启动 mission：`/mission:start <prompt>`
+- 单一命令面启动 mission：`/mission:start <prompt>`（Claude 先规划 milestones，再交给 runtime 执行）
 - 辅助命令查看、推进、取消和检查 mission 运行状态
 - workspace 级默认 provider 选择：`/mission:providers [worker] [validator]`
 - mission 启动时会绑定当时的 worker / validator，后续 `resume` 不受 workspace 默认值变更影响
@@ -74,7 +74,8 @@ claude plugin update mission@local-mission --scope local
   - 无参数时显示当前默认 provider
   - 带两个参数时写入 workspace 默认 provider
 - `/mission:start <mission-prompt>`
-  - 创建 mission，并生成初始 task-first 任务列表
+  - 先由 Claude 生成英文 goal + milestones 计划
+  - 然后调用 runtime 创建 mission，并自动推进 task-first 任务列表
 - `/mission:status [mission-id]`
   - 查看当前 workspace 最新 mission，或指定 mission 的任务状态
 - `/mission:resume <mission-id>`
@@ -147,7 +148,7 @@ claude plugin validate plugins/mission/.claude-plugin/plugin.json
 
 ### Features
 
-- Single entrypoint to start a mission: `/mission:start <prompt>`
+- Single entrypoint to start a mission: `/mission:start <prompt>` (Claude plans milestones first, then runtime executes)
 - Helper commands to inspect, advance, cancel, and validate mission runtime state
 - Workspace-level default provider selection with `/mission:providers [worker] [validator]`
 - The selected worker / validator pair is pinned into the mission at start time
@@ -205,7 +206,8 @@ claude plugin update mission@local-mission --scope local
   - Without arguments, shows current defaults
   - With two arguments, persists workspace defaults
 - `/mission:start <mission-prompt>`
-  - Creates a mission and returns the initial task-first task list
+  - Claude first drafts an English goal + milestone plan
+  - Then runtime creates the mission and advances the task-first loop
 - `/mission:status [mission-id]`
   - Shows the latest mission in the current workspace, or a specific mission
 - `/mission:resume <mission-id>`

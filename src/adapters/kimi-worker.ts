@@ -19,6 +19,8 @@ type KimiCliWorkerAdapterOptions = {
   stateRootDir?: string;
   binaryPath?: string;
   env?: NodeJS.ProcessEnv;
+  onStdoutChunk?: (chunk: string) => void;
+  onStderrChunk?: (chunk: string) => void;
 };
 
 type ExecutionOutcome = {
@@ -86,17 +88,30 @@ async function writeJsonRecord<T>(filePath: string, payload: T): Promise<void> {
 }
 
 async function collectOutput(
-  child: ReturnType<typeof spawn>
+  child: ReturnType<typeof spawn>,
+  options: {
+    onStdoutChunk?: (chunk: string) => void;
+    onStderrChunk?: (chunk: string) => void;
+  } = {}
 ): Promise<ExecutionOutcome> {
+  const { onStdoutChunk, onStderrChunk } = options;
   return new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
+      const text = chunk.toString();
+      stdout += text;
+      if (onStdoutChunk) {
+        onStdoutChunk(text);
+      }
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
+      const text = chunk.toString();
+      stderr += text;
+      if (onStderrChunk) {
+        onStderrChunk(text);
+      }
     });
     child.on("error", reject);
     child.on("close", (code, signal) => {
@@ -259,6 +274,9 @@ export class KimiCliWorkerAdapter implements WorkerAdapter {
       env: this.execEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
-    return collectOutput(child);
+    return collectOutput(child, {
+      onStdoutChunk: this.options.onStdoutChunk,
+      onStderrChunk: this.options.onStderrChunk,
+    });
   }
 }

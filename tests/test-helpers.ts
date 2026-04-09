@@ -43,6 +43,8 @@ export async function createFakeCodexBinary(root: string, options?: {
   loginStatusStdout?: string;
   execPayload?: string;
   execLogPath?: string;
+  execStderr?: string;
+  execDelayMs?: number;
 }): Promise<string> {
   const binaryPath = path.join(root, "codex");
   const loginStatusExitCode = options?.loginStatusExitCode ?? 0;
@@ -50,6 +52,9 @@ export async function createFakeCodexBinary(root: string, options?: {
   const execPayload =
     options?.execPayload ?? '{"verdict":"pass","summary":"default codex runner passed","findings":[]}';
   const execLogPath = options?.execLogPath ?? "";
+  const execStderr = options?.execStderr ?? "";
+  const execDelayCandidate = options?.execDelayMs ?? 0;
+  const execDelayMs = Number.isFinite(execDelayCandidate) ? Math.max(0, execDelayCandidate) : 0;
 
   await writeFile(
     binaryPath,
@@ -63,16 +68,28 @@ if (args[0] === "login" && args[1] === "status") {
 }
 
 if (args[0] === "exec") {
-  if (${JSON.stringify(execLogPath)}) {
-    fs.appendFileSync(${JSON.stringify(execLogPath)}, "exec\\n", "utf8");
-  }
-  const outputIndex = args.findIndex((arg) => arg === "-o" || arg === "--output-last-message");
-  if (outputIndex >= 0 && args[outputIndex + 1]) {
-    fs.writeFileSync(args[outputIndex + 1], ${JSON.stringify(execPayload)} + "\\n", "utf8");
+  const finish = () => {
+    if (${JSON.stringify(execLogPath)}) {
+      fs.appendFileSync(${JSON.stringify(execLogPath)}, "exec\\n", "utf8");
+    }
+    if (${JSON.stringify(execStderr)}) {
+      process.stderr.write(${JSON.stringify(execStderr)});
+    }
+    const outputIndex = args.findIndex((arg) => arg === "-o" || arg === "--output-last-message");
+    if (outputIndex >= 0 && args[outputIndex + 1]) {
+      fs.writeFileSync(args[outputIndex + 1], ${JSON.stringify(execPayload)} + "\\n", "utf8");
+    } else {
+      process.stdout.write(${JSON.stringify(execPayload)} + "\\n");
+    }
+    process.exit(0);
+  };
+  const delayMs = ${JSON.stringify(execDelayMs)};
+  if (delayMs > 0) {
+    setTimeout(finish, delayMs);
   } else {
-    process.stdout.write(${JSON.stringify(execPayload)} + "\\n");
+    finish();
   }
-  process.exit(0);
+  return;
 }
 
 process.stderr.write("unexpected codex invocation: " + args.join(" ") + "\\n");

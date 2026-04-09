@@ -4,8 +4,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { KimiCliWorkerAdapter } from "../src/adapters/kimi-worker.js";
 
-async function createFakeKimi(binDir: string): Promise<string> {
+async function createFakeKimi(
+  binDir: string,
+  options?: { promptStdout?: string; promptStderr?: string }
+): Promise<string> {
   const fakeKimiPath = path.join(binDir, "kimi");
+  const promptStdout =
+    options?.promptStdout ??
+    "answer for: ${prompt}\\n\\nTo resume this session: kimi -r fake-session\\n";
+  const promptStderr = options?.promptStderr ?? "";
   const script = `#!/usr/bin/env node
 const args = process.argv.slice(2);
 const fs = require("node:fs");
@@ -21,7 +28,10 @@ if (args.includes("--version")) {
 
 const promptIndex = args.findIndex((arg) => arg === "--prompt");
 const prompt = promptIndex >= 0 ? args[promptIndex + 1] : "";
-process.stdout.write(\`answer for: \${prompt}\\n\\nTo resume this session: kimi -r fake-session\\n\`);
+process.stdout.write(\`${promptStdout}\`);
+if (${JSON.stringify(promptStderr)}) {
+  process.stderr.write(${JSON.stringify(promptStderr)});
+}
 `;
 
   await writeFile(fakeKimiPath, script, "utf8");
@@ -113,6 +123,51 @@ describe("KimiCliWorkerAdapter", () => {
       });
       const unavailable = await unavailableAdapter.inspectAvailability();
       expect(unavailable.available).toBe(false);
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("streams stdout and stderr chunks during startTask via callbacks", async () => {
+    const tempRoot = await mkdtemp(path.join(tmpdir(), "mission-kimi-adapter-stream-"));
+    const workspaceRoot = path.join(tempRoot, "workspace");
+    const binDir = path.join(tempRoot, "bin");
+    const stateRootDir = path.join(tempRoot, "state");
+
+    await mkdir(workspaceRoot, { recursive: true });
+    await mkdir(binDir, { recursive: true });
+    await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");
+    const fakeKimiBinary = await createFakeKimi(binDir, {
+      promptStdout: "kimi stdout: task running\\n",
+      promptStderr: "kimi stderr: trace info\\n",
+    });
+
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+
+    try {
+      const adapter = new KimiCliWorkerAdapter({
+        workspaceRoot,
+        stateRootDir,
+        binaryPath: fakeKimiBinary,
+        onStdoutChunk: (chunk) => {
+          stdoutChunks.push(chunk);
+        },
+        onStderrChunk: (chunk) => {
+          stderrChunks.push(chunk);
+        },
+      });
+
+      const started = await adapter.startTask({
+        missionId: "mission-stream",
+        workspaceRoot,
+        cwd: workspaceRoot,
+        prompt: "stream me",
+      });
+
+      expect(started.status).toBe("completed");
+      expect(stdoutChunks.join("").includes("kimi stdout: task running")).toBe(true);
+      expect(stderrChunks.join("").includes("kimi stderr: trace info")).toBe(true);
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }

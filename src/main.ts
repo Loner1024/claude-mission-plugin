@@ -24,12 +24,19 @@ import {
 
 const VALIDATOR_RUNNER_ENV = "MISSION_CODEX_VALIDATOR_RUNNER";
 const CODEX_BINARY_ENV = "CODEX_BINARY";
+const HEARTBEAT_INTERVAL_ENV = "MISSION_HEARTBEAT_INTERVAL_MS";
 
 type ExecutionOutcome = {
   code: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
+};
+
+type CollectChildOutputOptions = {
+  stdinPayload?: string;
+  onStdoutChunk?: (chunk: string) => void;
+  onStderrChunk?: (chunk: string) => void;
 };
 
 type ValidatorSupportStatus = {
@@ -39,9 +46,22 @@ type ValidatorSupportStatus = {
 };
 
 const TERMINAL_MISSION_STATUSES = new Set(["succeeded", "failed", "canceled"]);
-const MISSION_HEARTBEAT_INTERVAL_MS = 15000;
+const DEFAULT_MISSION_HEARTBEAT_INTERVAL_MS = 15000;
+const MISSION_HEARTBEAT_INTERVAL_MS = parseHeartbeatIntervalMs();
 
 type MissionProgressReporter = (line: string) => void;
+
+function parseHeartbeatIntervalMs(): number {
+  const raw = process.env[HEARTBEAT_INTERVAL_ENV]?.trim();
+  if (!raw) {
+    return DEFAULT_MISSION_HEARTBEAT_INTERVAL_MS;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_MISSION_HEARTBEAT_INTERVAL_MS;
+  }
+  return parsed;
+}
 
 function renderUsage(): string {
   return [
@@ -173,16 +193,25 @@ function resolveConfiguredValidatorRunnerCommand(): { command: string; args: str
 
 async function collectChildOutput(
   child: ReturnType<typeof spawn>,
-  stdinPayload?: string
+  options: CollectChildOutputOptions = {}
 ): Promise<ExecutionOutcome> {
+  const { stdinPayload, onStdoutChunk, onStderrChunk } = options;
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
 
   child.stdout?.on("data", (chunk: Buffer) => {
-    stdoutChunks.push(Buffer.from(chunk));
+    const buffered = Buffer.from(chunk);
+    stdoutChunks.push(buffered);
+    if (onStdoutChunk) {
+      onStdoutChunk(buffered.toString("utf8"));
+    }
   });
   child.stderr?.on("data", (chunk: Buffer) => {
-    stderrChunks.push(Buffer.from(chunk));
+    const buffered = Buffer.from(chunk);
+    stderrChunks.push(buffered);
+    if (onStderrChunk) {
+      onStderrChunk(buffered.toString("utf8"));
+    }
   });
 
   const exitResult = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
@@ -260,7 +289,12 @@ async function runConfiguredValidatorSession(input: StartValidationInput): Promi
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  const outcome = await collectChildOutput(child, `${JSON.stringify(input)}\n`);
+  const outcome = await collectChildOutput(child, {
+    stdinPayload: `${JSON.stringify(input)}\n`,
+    onStderrChunk: (chunk) => {
+      process.stderr.write(chunk);
+    },
+  });
   if (outcome.code !== 0) {
     throw new Error(
       outcome.stderr ||
@@ -280,6 +314,7 @@ function buildDefaultCodexValidatorPrompt(input: StartValidationInput): string {
   return [
     "You are the default Codex validator runner for the Claude mission plugin.",
     "Review the current workspace and the validation request below.",
+    "Follow mission-orchestrator validator behavior: validate current scope only, return actionable findings for any repair loop.",
     "Return exactly one JSON object and nothing else.",
     'JSON shape: {"verdict":"pass|fail|warning","summary":"string","findings":[{"severity":"critical|high|medium|low","title":"string","detail":"string","file":"optional","line":123}]}',
     "Rules:",
@@ -317,7 +352,11 @@ async function runDefaultCodexValidatorSession(input: StartValidationInput): Pro
         stdio: ["ignore", "ignore", "pipe"],
       }
     );
-    const outcome = await collectChildOutput(child);
+    const outcome = await collectChildOutput(child, {
+      onStderrChunk: (chunk) => {
+        process.stderr.write(chunk);
+      },
+    });
     if (outcome.code !== 0) {
       throw new Error(
         outcome.stderr ||
@@ -492,45 +531,48 @@ async function runResume(args: string[]): Promise<string> {
     ].join("\n");
   }
 
-  const worker = createWorkerAdapter(providers.worker);
+  const worker = createWorkerAdapter(providers.worker, {
+    onKimiStdoutChunk: (chunk) => {
+      process.stderr.write(chunk);
+    },
+    onKimiStderrChunk: (chunk) => {
+      process.stderr.write(chunk);
+    },
+  });
   const validator = createValidatorAdapter(providers.validator, {
     runCodexValidationSession: runValidatorSession,
   });
+  const progress = createMissionProgressReporter();
   const lines: string[] = [];
-  appendProviderInvocationLine(lines, execution.nextTask);
-  const result = await resumeMission({
-    missionId,
-    store,
-    worker,
-    validator,
-  });
-
-  if (!result.advancedTask) {
-    return [
-      `Mission ${missionId} has no executable task to advance.`,
-      renderMissionStatus({
-        mission: result.mission,
-        tasks: result.tasks,
-      }),
-    ].join("\n");
-  }
-
-  lines.push(
-    `Advanced task: ${result.advancedTask.taskId} (${result.advancedTask.taskType}/${result.advancedTask.role}) -> ${result.advancedTask.status}`
-  );
-  if (result.createdTasks.length > 0) {
-    lines.push(
-      ...result.createdTasks.map(
-        (task) => `Queued task: ${task.taskId} (${task.taskType}/${task.role}) ${task.status}`
-      )
-    );
-  }
-  lines.push(
-    renderMissionStatus({
-      mission: result.mission,
-      tasks: result.tasks,
+  appendProviderInvocationLine(lines, execution.nextTask, progress);
+  const result = await runStepWithHeartbeat(execution.nextTask, progress, () =>
+    resumeMission({
+      missionId,
+      store,
+      worker,
+      validator,
     })
   );
+
+  if (!result.advancedTask) {
+    const emptyLine = `Mission ${missionId} has no executable task to advance.`;
+    const status = renderMissionStatus({
+      mission: result.mission,
+      tasks: result.tasks,
+    });
+    lines.push(emptyLine, status);
+    reportProgress(progress, emptyLine);
+    reportProgress(progress, status);
+    return lines.join("\n");
+  }
+
+  appendAdvanceLines(lines, result, progress);
+  const missionStatus = renderMissionStatus({
+    mission: result.mission,
+    tasks: result.tasks,
+  });
+  lines.push(missionStatus);
+  reportProgress(progress, missionStatus);
   return lines.join("\n");
 }
 
@@ -641,7 +683,14 @@ async function runMissionLoop(
       return lines.join("\n");
     }
 
-    const worker = createWorkerAdapter(providers.worker);
+    const worker = createWorkerAdapter(providers.worker, {
+      onKimiStdoutChunk: (chunk) => {
+        process.stderr.write(chunk);
+      },
+      onKimiStderrChunk: (chunk) => {
+        process.stderr.write(chunk);
+      },
+    });
     const validator = createValidatorAdapter(providers.validator, {
       runCodexValidationSession: runValidatorSession,
     });

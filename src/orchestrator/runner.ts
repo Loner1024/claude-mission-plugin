@@ -116,7 +116,7 @@ function createValidateTaskFromWork(
   const milestoneTitle = detail?.milestoneTitle;
   const repairIteration = detail?.repairIteration;
   const prompt = [
-    "Run validator review for the latest completed work in the current workspace.",
+    "Mission validator task (validate): review the latest completed work for the current milestone.",
     detail?.missionGoal ? `Mission goal: ${detail.missionGoal}` : "",
     milestoneTitle ? `Current milestone: ${milestoneTitle}` : "",
     milestoneIndex && milestoneCount
@@ -125,7 +125,13 @@ function createValidateTaskFromWork(
     `Source task: ${sourceTask.taskId}`,
     output ? `Worker output:\n${output}` : "Worker output was not captured.",
     detail?.prompt ? `Original worker prompt:\n${detail.prompt}` : "",
-    "Return a validationSummary with verdict, summary, and findings.",
+    "",
+    "Output contract:",
+    "- Return validationSummary with verdict, summary, and findings.",
+    "- Use verdict pass only when no actionable issues remain.",
+    "- Use verdict warning for non-blocking follow-ups.",
+    "- Use verdict fail for blocking defects that require repair.",
+    "- Include file and line when possible for each finding.",
   ]
     .filter(Boolean)
     .join("\n\n");

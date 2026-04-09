@@ -102,11 +102,23 @@ function createWorkPrompt(
   milestoneTitle: string
 ): string {
   return [
-    "Execute the current mission milestone in the current workspace.",
+    "Mission worker task (work): implement only the current milestone in this workspace.",
+    "",
+    "Execution model:",
+    "- Follow mission-orchestrator flow: work -> validate -> repair (if needed).",
+    "- Do not jump to later milestones.",
+    "- Keep changes scoped to this milestone.",
+    "",
+    "Scope:",
     `Mission goal: ${missionGoal.trim()}`,
     `Current milestone: ${milestoneTitle}`,
     `Milestone progress: ${milestoneIndex}/${milestoneCount}`,
-    "Focus only on the current milestone before handing off to validation.",
+    "",
+    "Quality requirements:",
+    "- Apply TDD for code changes (red -> green -> refactor).",
+    "- Run targeted verification commands before handoff.",
+    "- Record concrete evidence (commands, exit codes, and observations).",
+    "- Report discovered issues and any unfinished non-blocking items explicitly.",
   ].join("\n");
 }
 
@@ -117,11 +129,19 @@ function createValidationPrompt(
   milestoneTitle: string
 ): string {
   return [
-    "Run validator review for the latest completed work in the current workspace.",
+    "Mission validator task (validate): review the latest completed work for the current milestone.",
+    "",
+    "Validation scope:",
     `Mission goal: ${missionGoal.trim()}`,
     `Current milestone: ${milestoneTitle}`,
     `Milestone progress: ${milestoneIndex}/${milestoneCount}`,
-    "Return a validationSummary with verdict, summary, and findings.",
+    "",
+    "Output contract:",
+    "- Return validationSummary with verdict, summary, and findings.",
+    "- Use verdict pass only when no actionable issues remain.",
+    "- Use verdict warning for non-blocking follow-ups.",
+    "- Use verdict fail for blocking defects that require repair.",
+    "- Include file and line when possible for each finding.",
   ].join("\n");
 }
 
@@ -144,7 +164,8 @@ function createRepairPrompt(
     : "No findings were provided.";
 
   return [
-    "Repair the issues found during validation.",
+    "Mission worker repair task: address validator findings for the current milestone.",
+    "Follow mission-orchestrator flow and prepare output for validator rerun.",
     taskDetail?.missionGoal ? `Mission goal: ${taskDetail.missionGoal}` : "",
     taskDetail?.milestoneTitle ? `Current milestone: ${taskDetail.milestoneTitle}` : "",
     taskDetail?.milestoneIndex && taskDetail.milestoneCount

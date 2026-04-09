@@ -1,6 +1,6 @@
 {
   "name": "@local/claude-mission-plugin",
-  "version": "0.1.5",
+  "version": "0.1.8",
   "description": "Claude mission orchestrator plugin with Kimi worker and Codex validator",
   "type": "module",
   "scripts": {

@@ -465,6 +465,7 @@ describe("mission flow integration", () => {
     const fakeCodexBinary = await createFakeCodexBinary(workspaceRoot, {
       execPayload: '{"verdict":"pass","summary":"validation passed","findings":[]}',
       execLogPath: codexExecLogPath,
+      execStderr: "codex-stream: validating workspace\n",
     });
     const store = await createRuntimeStateStore({ workspaceRoot });
 
@@ -496,9 +497,61 @@ describe("mission flow integration", () => {
     expect(command.stdout.includes("Milestone 1/2")).toBe(true);
     expect(command.stdout.includes("Milestone 2/2")).toBe(true);
     expect(command.stdout.includes("(validate/codex) -> succeeded")).toBe(true);
+    expect(command.stderr.includes("worker output from fake kimi")).toBe(true);
+    expect(command.stderr.includes("codex-stream: validating workspace")).toBe(true);
     expect(codexExecLog.trim().split("\n").length).toBe(2);
     expect(mission?.status).toBe("succeeded");
     expect(tasks.every((task) => task.status === "succeeded")).toBe(true);
+  });
+
+  it("emits heartbeat logs on the real main.ts resume path while validation is running", async () => {
+    const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "mission-main-resume-heartbeat-"));
+    await writeFile(path.join(workspaceRoot, "package.json"), "{}\n", "utf8");
+    const fakeCodexBinary = await createFakeCodexBinary(workspaceRoot, {
+      execPayload: '{"verdict":"pass","summary":"validation passed","findings":[]}',
+      execDelayMs: 120,
+    });
+    const store = await createRuntimeStateStore({ workspaceRoot });
+    const worker = new FakeWorkerAdapter("worker output");
+    const validator = new FakeValidatorAdapter({
+      verdict: "warning",
+      summary: "Need follow-up work",
+      findings: [
+        {
+          severity: "low",
+          title: "Polish required",
+          detail: "Add a repair task",
+        },
+      ],
+    });
+    const bootstrapped = await bootstrapMission({
+      prompt: "Exercise heartbeat on main resume path",
+      store,
+    });
+
+    await resumeMission({
+      missionId: bootstrapped.mission.missionId,
+      store,
+      worker,
+      validator,
+    });
+
+    const command = await execFileAsync(
+      "bun",
+      [repoPath("src", "main.ts"), "resume", bootstrapped.mission.missionId],
+      {
+        cwd: workspaceRoot,
+        env: {
+          ...process.env,
+          CODEX_BINARY: fakeCodexBinary,
+          MISSION_CODEX_VALIDATOR_RUNNER: "",
+          MISSION_HEARTBEAT_INTERVAL_MS: "10",
+        },
+      }
+    );
+
+    expect(command.stdout.includes("Advanced task:")).toBe(true);
+    expect(command.stderr.includes("Task still running:")).toBe(true);
   });
 
   it("fails the mission and validate task when validator startup throws instead of leaving the task running", async () => {

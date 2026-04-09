@@ -20,6 +20,9 @@ describe("orchestrator plan", () => {
     expect(tasks.every((task) => task.status === "pending")).toBe(true);
     expect(tasks[0].detail?.includes(prompt)).toBe(true);
     expect(tasks[1].detail?.includes("validator")).toBe(true);
+    expect(tasks[0].detail?.includes("work -> validate -> repair")).toBe(true);
+    expect(tasks[0].detail?.includes("TDD")).toBe(true);
+    expect(tasks[1].detail?.includes("Output contract")).toBe(true);
   });
 
   it("extracts numbered milestones and bootstraps the first task pair from milestone one", () => {
